@@ -34,7 +34,17 @@ jobs:
           python -m pip install -e ".[panel]"
 
       - name: Run test suite
-        run: PYTHONPATH=. python -B -m unittest discover tests
+        # Ordinary fixtures use the just-installed CLI, as real CLI setup does.
+        # Launcher regressions explicitly force and verify module fallback.
+        run: |
+          PYTHONPATH=. python -B - <<'PY'
+          import os, sys, sysconfig, unittest
+          from pathlib import Path
+          launcher = Path(sysconfig.get_path("scripts")) / "etg"
+          assert launcher.is_file() and os.access(launcher, os.X_OK), "Install Core before its suite"
+          sys.argv = [str(launcher), "discover", "tests"]
+          unittest.main(module=None)
+          PY
 
   test:
     name: test

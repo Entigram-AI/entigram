@@ -124,7 +124,17 @@ jobs:
           python -m pip install -e ".[panel]"
 
       - name: Run Tests
-        run: PYTHONPATH=. python -B -m unittest discover tests
+        # Keep full discovery while using the installed CLI for normal fixtures.
+        # The launcher tests separately exercise unavailable/module runtimes.
+        run: |
+          PYTHONPATH=. python -B - <<'PY'
+          import os, sys, sysconfig, unittest
+          from pathlib import Path
+          launcher = Path(sysconfig.get_path("scripts")) / "etg"
+          assert launcher.is_file() and os.access(launcher, os.X_OK), "Install Core before its suite"
+          sys.argv = [str(launcher), "discover", "tests"]
+          unittest.main(module=None)
+          PY
 
       - name: Set release version
         run: |
