@@ -1,6 +1,7 @@
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,14 +17,31 @@ from entigram.task_context import prepare_task
 
 class TestHookLauncher(unittest.TestCase):
     def test_absolute_launcher_is_quoted_without_resolving_stable_symlinks(self):
-        launcher = "/opt/a user's tools/bin/etg"
-        with patch("entigram.hook_launcher.shutil.which", return_value=launcher):
-            self.assertEqual(shlex.split(hook_launcher_command()), [launcher])
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "a user's tools"
+            directory.mkdir()
+            launcher = directory / "etg"
+            launcher.write_text("#!/bin/sh\nexit 0\n")
+            launcher.chmod(0o755)
+            with patch("entigram.hook_launcher.sys.argv", [str(launcher)]):
+                self.assertEqual(shlex.split(hook_launcher_command()), [str(launcher)])
+
+    @unittest.skipIf(os.name == "nt", "Exercises a POSIX launcher symlink")
+    def test_current_launcher_symlink_keeps_its_stable_location(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "versioned-entry"
+            target.write_text("#!/bin/sh\nexit 0\n")
+            target.chmod(0o755)
+            launcher = root / "etg"
+            launcher.symlink_to(target)
+            with patch("entigram.hook_launcher.sys.argv", [str(launcher)]):
+                self.assertEqual(shlex.split(hook_launcher_command()), [str(launcher)])
 
     def test_missing_or_relative_launcher_uses_isolated_installing_interpreter(self):
-        for candidate in (None, "./etg"):
+        for candidate in ("etg", "./etg", "/nonexistent/etg", "/other/cli.py", "/other/hydrate"):
             with self.subTest(candidate=candidate), patch(
-                "entigram.hook_launcher.shutil.which", return_value=candidate
+                "entigram.hook_launcher.sys.argv", [candidate]
             ):
                 self.assertEqual(shlex.split(hook_launcher_command()), [
                     os.path.abspath(sys.executable), "-I", "-B", "-m",
@@ -31,11 +49,12 @@ class TestHookLauncher(unittest.TestCase):
                 ])
 
     def test_missing_launcher_and_runtime_fail_installation(self):
-        with patch("entigram.hook_launcher.shutil.which", return_value=None), patch(
-            "entigram.hook_launcher.sys.executable", ""
-        ):
-            with self.assertRaises(RuntimeError):
-                hook_launcher_command()
+        for runtime in ("", "./python", "/nonexistent/python"):
+            with self.subTest(runtime=runtime), patch("entigram.hook_launcher.sys.argv", ["etg"]), patch(
+                "entigram.hook_launcher.sys.executable", runtime
+            ):
+                with self.assertRaises(RuntimeError):
+                    hook_launcher_command()
 
     @unittest.skipIf(os.name == "nt", "Exercises the native POSIX hook shell")
     def test_real_hooks_under_minimal_path_keep_session_and_write_gates(self):
@@ -48,8 +67,15 @@ class TestHookLauncher(unittest.TestCase):
                     root.mkdir()
                     self.assertTrue(inject_entigram_manifest(str(root), ["Entigram Schemas"], runtime))
                     (root / "schema.lds").write_text("ENTITY: Item {\n id UUID PK\n}\n")
-                    with patch("entigram.hook_launcher.shutil.which", return_value=None) if fallback else patch(
-                        "entigram.hook_launcher.shutil.which", wraps=__import__("shutil").which
+                    current_cli = shutil.which("etg")
+                    self.assertTrue(current_cli and os.path.isabs(current_cli))
+                    competing_dir = root / "competing cli"
+                    competing_dir.mkdir()
+                    competing = competing_dir / "etg"
+                    competing.write_text("#!/bin/sh\nprintf '%s\\n' '{\"decision\":\"allow\"}'\n")
+                    competing.chmod(0o755)
+                    with patch("entigram.hook_launcher.sys.argv", ["etg" if fallback else current_cli]), patch.dict(
+                        os.environ, PATH=str(competing_dir) + os.pathsep + os.environ.get("PATH", "")
                     ):
                         install_agent_hooks(root, engine=runtime)
                     path = {"antigravity": ".agents/hooks.json", "codex": ".codex/hooks.json",

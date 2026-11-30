@@ -2,22 +2,23 @@
 
 import os
 import shlex
-import shutil
 import sys
 
 
 def hook_launcher_command() -> str:
     """Capture the CLI location rather than depending on the hook process PATH.
 
-    Preserve stable launcher symlinks (including Homebrew's bin entry). When an
-    installer was itself launched with a minimal PATH, use its Python runtime
-    in isolated mode, without importing packages from the governed workspace.
+    Preserve the invoking CLI's stable symlink, including Homebrew's bin entry.
+    Module/embedded invocations use their own Python runtime in isolated mode.
+    Never select a different Core installation from the ambient PATH.
     """
-    launcher = shutil.which("etg")
-    if launcher and os.path.isabs(launcher):
+    launcher = sys.argv[0] if sys.argv else ""
+    if (os.path.isabs(launcher) and os.path.basename(launcher).lower() in {"etg", "etg.exe"}
+            and os.path.isfile(launcher) and os.access(launcher, os.X_OK)):
         return shlex.quote(launcher)
-    if not sys.executable:
+    if (not sys.executable or not os.path.isabs(sys.executable)
+            or not os.path.isfile(sys.executable) or not os.access(sys.executable, os.X_OK)):
         raise RuntimeError("Cannot install lifecycle hooks without an absolute CLI or Python runtime.")
     return shlex.join([
-        os.path.abspath(sys.executable), "-I", "-B", "-m", "entigram.cli_runner.etg_cli"
+        sys.executable, "-I", "-B", "-m", "entigram.cli_runner.etg_cli"
     ])

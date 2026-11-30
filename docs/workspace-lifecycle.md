@@ -311,9 +311,10 @@ restore an eject archive.
 ## Hook launcher availability
 
 Lifecycle hooks run before the requested tool, often in a non-login shell with
-a minimal PATH. Installation records the absolute, shell-quoted `etg` launcher.
-If `etg` is absent from the installer's PATH, it records the installing Python
-runtime with isolated module execution instead. Antigravity, Codex and Claude
+a minimal PATH. Installation records the invoking absolute, shell-quoted `etg`
+launcher. Module or embedded invocations record their own Python runtime with
+isolated module execution instead; a competing `etg` on PATH is never selected.
+Antigravity, Codex and Claude
 use the same launcher selection; admission rules and user-owned hooks are kept.
 
 For an older workspace reporting `sh: etg: command not found`, run
