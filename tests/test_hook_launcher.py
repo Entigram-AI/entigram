@@ -43,10 +43,40 @@ class TestHookLauncher(unittest.TestCase):
             with self.subTest(candidate=candidate), patch(
                 "entigram.hook_launcher.sys.argv", [candidate]
             ):
-                self.assertEqual(shlex.split(hook_launcher_command()), [
-                    os.path.abspath(sys.executable), "-I", "-B", "-m",
-                    "entigram.cli_runner.etg_cli",
-                ])
+                argv = shlex.split(hook_launcher_command())
+                self.assertEqual(argv[:4], [sys.executable, "-I", "-B", "-c"])
+                self.assertEqual(len(argv), 5)
+
+    def test_checkout_and_user_site_fallback_load_exact_selected_package(self):
+        for layout in ("checkout/src", "user-site/lib/site-packages"):
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                selected = base / "installer's selected code" / layout
+                package = selected / "entigram"
+                cli = package / "cli_runner"
+                cli.mkdir(parents=True)
+                (package / "__init__.py").write_text("")
+                (cli / "__init__.py").write_text("")
+                (selected / "selected_dependency.py").write_text("VALUE = 'selected-installation'\n")
+                (cli / "etg_cli.py").write_text(
+                    "def main():\n import json,sys\n from selected_dependency import VALUE\n"
+                    " print(json.dumps({'origin': VALUE, 'argv': sys.argv[1:]}))\n"
+                )
+                hook = package / "hook_launcher.py"
+                hook.write_text("")
+                workspace = base / "workspace"
+                shadow = workspace / "entigram"
+                shadow.mkdir(parents=True)
+                (shadow / "__init__.py").write_text("raise RuntimeError('workspace shadow imported')\n")
+                with patch("entigram.hook_launcher.sys.argv", ["etg"]), patch(
+                    "entigram.hook_launcher.__file__", str(hook)
+                ):
+                    command = hook_launcher_command()
+                result = subprocess.run(shlex.split(command) + ["probe"], cwd=workspace,
+                    env=dict(os.environ, PATH="/usr/bin:/bin", PYTHONPATH=str(workspace)),
+                    capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {"origin": "selected-installation", "argv": ["probe"]})
 
     def test_missing_launcher_and_runtime_fail_installation(self):
         for runtime in ("", "./python", "/nonexistent/python"):

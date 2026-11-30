@@ -312,8 +312,10 @@ restore an eject archive.
 
 Lifecycle hooks run before the requested tool, often in a non-login shell with
 a minimal PATH. Installation records the invoking absolute, shell-quoted `etg`
-launcher. Module or embedded invocations record their own Python runtime with
-isolated module execution instead; a competing `etg` on PATH is never selected.
+launcher. Module or embedded invocations record their own Python runtime and
+exact Core package location, including checkout and user-site installations.
+The isolated process excludes cwd and PYTHONPATH and explicitly loads that
+installation; a competing `etg` on PATH or another Core package is never selected.
 Antigravity, Codex and Claude
 use the same launcher selection; admission rules and user-owned hooks are kept.
 

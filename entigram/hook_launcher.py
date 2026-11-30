@@ -3,13 +3,14 @@
 import os
 import shlex
 import sys
+from pathlib import Path
 
 
 def hook_launcher_command() -> str:
     """Capture the CLI location rather than depending on the hook process PATH.
 
     Preserve the invoking CLI's stable symlink, including Homebrew's bin entry.
-    Module/embedded invocations use their own Python runtime in isolated mode.
+    Module/embedded invocations use their own Python and exact package location.
     Never select a different Core installation from the ambient PATH.
     """
     launcher = sys.argv[0] if sys.argv else ""
@@ -19,6 +20,16 @@ def hook_launcher_command() -> str:
     if (not sys.executable or not os.path.isabs(sys.executable)
             or not os.path.isfile(sys.executable) or not os.access(sys.executable, os.X_OK)):
         raise RuntimeError("Cannot install lifecycle hooks without an absolute CLI or Python runtime.")
-    return shlex.join([
-        sys.executable, "-I", "-B", "-m", "entigram.cli_runner.etg_cli"
-    ])
+    package = Path(__file__).resolve().parent
+    if not (package / "__init__.py").is_file() or not (package / "cli_runner" / "etg_cli.py").is_file():
+        raise RuntimeError("Cannot locate the installing Core package; install Core before configuring lifecycle hooks.")
+    # -I excludes cwd, PYTHONPATH and the user site. Add only the selected Core
+    # installation directory, which also carries its user-site dependencies.
+    # Never fall back to another package already imported by site customization.
+    bootstrap = (
+        f"import os,sys;sys.path.insert(0,{str(package.parent)!r});import entigram;"
+        f"assert os.path.realpath(entigram.__file__)=={str(package / '__init__.py')!r},"
+        "'Lifecycle hook resolved a different Core installation';"
+        "from entigram.cli_runner.etg_cli import main;sys.argv[0]='etg';sys.exit(main())"
+    )
+    return shlex.join([sys.executable, "-I", "-B", "-c", bootstrap])
