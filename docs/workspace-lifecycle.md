@@ -307,3 +307,17 @@ may contain private signing keys and local governance evidence, so treat it as
 sensitive. Eject does not uninstall the global CLI or rewrite user-owned agent
 configuration. Re-enroll a workspace with `etg init`; `etg resume` does not
 restore an eject archive.
+
+## Hook launcher availability
+
+Lifecycle hooks run before the requested tool, often in a non-login shell with
+a minimal PATH. Installation records the absolute, shell-quoted `etg` launcher.
+If `etg` is absent from the installer's PATH, it records the installing Python
+runtime with isolated module execution instead. Antigravity, Codex and Claude
+use the same launcher selection; admission rules and user-owned hooks are kept.
+
+For an older workspace reporting `sh: etg: command not found`, run
+`etg agent-hooks install --engine Antigravity` with the corrected Core version.
+Reinstall hooks after moving or removing the CLI/Python installation. Changing
+the requested tool to bash or zsh cannot repair a hook that fails before the tool
+starts. Keep the gate enabled while repairing its launcher.

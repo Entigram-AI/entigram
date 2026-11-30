@@ -14,6 +14,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
 
+from .hook_launcher import hook_launcher_command
 from .antigravity_hooks import (
     ANTIGRAVITY_HOOK_NAME,
     handle_antigravity_hook,
@@ -251,7 +252,7 @@ def _hook_group(
 
 def _hook_command(root: Path, runtime: str, event: str) -> str:
     return (
-        f"etg agent-hook --dir {shlex.quote(str(root))} "
+        f"{hook_launcher_command()} agent-hook --dir {shlex.quote(str(root))} "
         f"--runtime {runtime} --event {event}"
     )
 

@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional
 
 import yaml
 
+from .hook_launcher import hook_launcher_command
 from .governance.warden import Warden
 from .workspace_lifecycle import (
     WorkspaceLifecycleError,
@@ -115,7 +116,7 @@ def handle_antigravity_hook(
 
 
 def _hook_definition(root: Path) -> Dict[str, Any]:
-    command_prefix = f"etg antigravity-hook --dir {shlex.quote(str(root))} --event"
+    command_prefix = f"{hook_launcher_command()} antigravity-hook --dir {shlex.quote(str(root))} --event"
     return {
         "PreInvocation": [
             {
