@@ -57,6 +57,8 @@ class TestHookLauncher(unittest.TestCase):
                 cli.mkdir(parents=True)
                 (package / "__init__.py").write_text("")
                 (cli / "__init__.py").write_text("")
+                (package / "agent_hooks.py").write_text("import selected_dependency\n")
+                (package / "antigravity_hooks.py").write_text("import selected_dependency\n")
                 (selected / "selected_dependency.py").write_text("VALUE = 'selected-installation'\n")
                 (cli / "etg_cli.py").write_text(
                     "def main():\n import json,sys\n from selected_dependency import VALUE\n"
@@ -77,6 +79,34 @@ class TestHookLauncher(unittest.TestCase):
                     capture_output=True, text=True, timeout=20)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout), {"origin": "selected-installation", "argv": ["probe"]})
+
+    def test_split_checkout_user_site_dependencies_fail_before_writing_hooks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            package = root / "checkout" / "entigram"
+            cli = package / "cli_runner"
+            cli.mkdir(parents=True)
+            (package / "__init__.py").write_text("")
+            (cli / "__init__.py").write_text("")
+            (cli / "etg_cli.py").write_text("def main(): pass\n")
+            (package / "agent_hooks.py").write_text("import dependency_only_in_separate_user_site\n")
+            (package / "antigravity_hooks.py").write_text("")
+            user_site = root / "separate-user-site"
+            user_site.mkdir()
+            (user_site / "dependency_only_in_separate_user_site.py").write_text("VALUE = 1\n")
+            workspace = root / "workspace"
+            hooks = workspace / ".agents" / "hooks.json"
+            hooks.parent.mkdir(parents=True)
+            before = b'{"user-owned-hook": {"command": "preserve-me"}}\n'
+            hooks.write_bytes(before)
+            with patch("entigram.hook_launcher.sys.argv", ["etg"]), patch(
+                "entigram.hook_launcher.__file__", str(package / "hook_launcher.py")
+            ), patch.dict(os.environ, PYTHONPATH=str(user_site)):
+                with self.assertRaisesRegex(RuntimeError, "dependencies together in a virtual environment"):
+                    install_agent_hooks(workspace, engine="all")
+            self.assertEqual(hooks.read_bytes(), before)
+            self.assertFalse((workspace / ".codex" / "hooks.json").exists())
+            self.assertFalse((workspace / ".claude" / "settings.json").exists())
 
     def test_missing_launcher_and_runtime_fail_installation(self):
         for runtime in ("", "./python", "/nonexistent/python"):

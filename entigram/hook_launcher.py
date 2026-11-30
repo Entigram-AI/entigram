@@ -2,6 +2,7 @@
 
 import os
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -26,10 +27,28 @@ def hook_launcher_command() -> str:
     # -I excludes cwd, PYTHONPATH and the user site. Add only the selected Core
     # installation directory, which also carries its user-site dependencies.
     # Never fall back to another package already imported by site customization.
-    bootstrap = (
+    prefix = (
         f"import os,sys;sys.path.insert(0,{str(package.parent)!r});import entigram;"
         f"assert os.path.realpath(entigram.__file__)=={str(package / '__init__.py')!r},"
         "'Lifecycle hook resolved a different Core installation';"
+    )
+    # A checkout can use dependencies from a separate user site. Do not copy
+    # ambient sys.path into the hook or save a launcher that cannot load its
+    # real handlers. Validate imports in the exact isolated runtime first.
+    try:
+        subprocess.run(
+            [sys.executable, "-I", "-B", "-c", prefix +
+             "import entigram.agent_hooks,entigram.antigravity_hooks,entigram.cli_runner.etg_cli"],
+            check=True, capture_output=True, timeout=20,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(
+            "Cannot load Core lifecycle hooks in the isolated Python runtime. "
+            "Install Core and its dependencies together in a virtual environment, "
+            "then configure hooks using that environment's absolute etg launcher. "
+            "No hook configuration was written."
+        ) from exc
+    bootstrap = prefix + (
         "from entigram.cli_runner.etg_cli import main;sys.argv[0]='etg';sys.exit(main())"
     )
     return shlex.join([sys.executable, "-I", "-B", "-c", bootstrap])

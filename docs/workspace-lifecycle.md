@@ -316,6 +316,10 @@ launcher. Module or embedded invocations record their own Python runtime and
 exact Core package location, including checkout and user-site installations.
 The isolated process excludes cwd and PYTHONPATH and explicitly loads that
 installation; a competing `etg` on PATH or another Core package is never selected.
+Before writing fallback hooks, installation verifies that the isolated runtime
+can import Core's actual handlers and CLI. A checkout relying on dependencies
+only in a separate user site is rejected with guidance to install Core and its
+dependencies together in a virtual environment and use its absolute launcher.
 Antigravity, Codex and Claude
 use the same launcher selection; admission rules and user-owned hooks are kept.
 
