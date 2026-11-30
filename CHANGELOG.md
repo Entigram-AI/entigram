@@ -17,6 +17,21 @@
 * harden SQLite ledger concurrency with WAL mode and busy timeouts
 * close warning-producing registry, broker, router, and hydration resources
 
+## [2.26.9](https://github.com/Entigram-AI/entigram/compare/v2.26.8...v2.26.9) (2026-11-30)
+
+### Bug Fixes
+
+* make lifecycle hooks independent of interactive shell PATH ([#129](https://github.com/Entigram-AI/entigram/issues/129)) ([e4f59a8](https://github.com/Entigram-AI/entigram/commit/e4f59a8bba9b015a3786c0f9e8a7a1380317c0c0))
+* validate isolated hook imports before configuration ([fab4796](https://github.com/Entigram-AI/entigram/commit/fab47962cb1412377993237212e7e786e284ebb2))
+* retain installing Core package in hook fallback ([3d6c5d5](https://github.com/Entigram-AI/entigram/commit/3d6c5d5cf0f7742dcfdfc6ce732e9ca852209a38))
+* bind agent hooks to the installing Core runtime ([af166ad](https://github.com/Entigram-AI/entigram/commit/af166ad47020a647183484e5830bdda8fd2caab7))
+* make agent hooks independent of shell PATH ([3aebd94](https://github.com/Entigram-AI/entigram/commit/3aebd947f2efaaaa9d5825c0ab9a90063763d8dc))
+
+### Miscellaneous
+
+* use installed Core CLI for ordinary test fixtures ([93f7ace](https://github.com/Entigram-AI/entigram/commit/93f7aceffbb03dc170e5288f28e60f70aa2df0c3))
+* create trust grants at fixture setup time ([f7ed2fd](https://github.com/Entigram-AI/entigram/commit/f7ed2fd5cb7b046f4b241820eb8715867b7c53b1))
+
 ## [2.26.8](https://github.com/Entigram-AI/entigram/compare/v2.26.7...v2.26.8) (2026-11-24)
 
 ### Documentation
