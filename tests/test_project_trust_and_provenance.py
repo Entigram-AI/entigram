@@ -32,10 +32,6 @@ from entigram.governance.trust import (
 from entigram.governance.warden import Warden
 
 
-NOW = datetime.now(timezone.utc).replace(microsecond=0)
-ATTESTATION_EXPIRY = (NOW + timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
-
-
 def action_contract():
     return {
         "format": "entigram.action-contract.v1",
@@ -63,7 +59,7 @@ def action_contract():
     }
 
 
-def action_request():
+def action_request(now):
     return {
         "request_id": "publish-001",
         "principal": "user:founder",
@@ -74,13 +70,16 @@ def action_request():
             "id": "tests",
             "sha256": "a" * 64,
             "verified": True,
-            "observed_at": NOW.isoformat().replace("+00:00", "Z"),
+            "observed_at": now.isoformat().replace("+00:00", "Z"),
         }],
     }
 
 
 class ProjectTrustTestCase(unittest.TestCase):
     def setUp(self):
+        # Discovery may precede this fixture by more than a grant's lifetime.
+        self.now = datetime.now(timezone.utc).replace(microsecond=0)
+        self.attestation_expiry = (self.now + timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
         self.root = Path(tempfile.mkdtemp())
         self.anchor_patch = patch.dict(
             os.environ, {"ENTIGRAM_TRUST_ANCHOR_DIR": str(self.root / "trust-anchors")}
@@ -134,8 +133,8 @@ class ProjectTrustTestCase(unittest.TestCase):
         shutil.rmtree(self.root)
 
     def _signed_request(self):
-        request = action_request()
-        engine = ActionAdmissionEngine(self.workspace, now=NOW)
+        request = action_request(self.now)
+        engine = ActionAdmissionEngine(self.workspace, now=self.now)
         request["evidence"][0]["attestation"] = self.alice.sign(
             "evidence_attestation",
             evidence_attestation_claims(
@@ -151,7 +150,7 @@ class ProjectTrustTestCase(unittest.TestCase):
                 principal=request["principal"],
                 agent_id=request["agent_id"],
                 scopes=["release.publish"],
-                expires_at=ATTESTATION_EXPIRY,
+                expires_at=self.attestation_expiry,
                 issuer_id="user:alice",
             ),
         )
@@ -165,7 +164,7 @@ class ProjectTrustTestCase(unittest.TestCase):
                 role="release_manager",
                 action_digest=digests["request_digest"],
                 evidence_digest=digests["evidence_digest"],
-                expires_at=ATTESTATION_EXPIRY,
+                expires_at=self.attestation_expiry,
             ),
         )]
         request["agent_attestation"] = self.codex.sign(
@@ -177,8 +176,8 @@ class ProjectTrustTestCase(unittest.TestCase):
                 agent_id="agent:codex",
                 runtime="codex",
                 version="2026.08.16",
-                issued_at=NOW.isoformat().replace("+00:00", "Z"),
-                expires_at=ATTESTATION_EXPIRY,
+                issued_at=self.now.isoformat().replace("+00:00", "Z"),
+                expires_at=self.attestation_expiry,
             ),
         )
         return request
@@ -202,17 +201,17 @@ class ProjectTrustTestCase(unittest.TestCase):
             agent_attestation_claims(
                 action_name="publish_release",
                 request_id=request["request_id"],
-                request_digest=ActionAdmissionEngine(self.workspace, now=NOW).action_digests(
+                request_digest=ActionAdmissionEngine(self.workspace, now=self.now).action_digests(
                     "publish_release", request
                 )["request_digest"],
                 agent_id="agent:codex",
                 runtime="codex",
                 version="2026.08.17",
-                issued_at=NOW.isoformat().replace("+00:00", "Z"),
-                expires_at=ATTESTATION_EXPIRY,
+                issued_at=self.now.isoformat().replace("+00:00", "Z"),
+                expires_at=self.attestation_expiry,
             ),
         )
-        denied = ActionAdmissionEngine(self.workspace, now=NOW).validate("publish_release", request)
+        denied = ActionAdmissionEngine(self.workspace, now=self.now).validate("publish_release", request)
         self.assertFalse(denied["ok"])
         self.assertEqual(denied["agent_identity"]["code"], "agent_version_unenrolled")
 
@@ -222,7 +221,7 @@ class ProjectTrustTestCase(unittest.TestCase):
         )
         self.registry.apply_change(change, [self.registry.approve_change(change, self.alice)])
         Warden(str(self.workspace)).lock_fingerprint()
-        admitted = ActionAdmissionEngine(self.workspace, now=NOW).validate("publish_release", request)
+        admitted = ActionAdmissionEngine(self.workspace, now=self.now).validate("publish_release", request)
         self.assertTrue(admitted["ok"])
 
         Warden(str(self.workspace)).unlock()
@@ -236,17 +235,17 @@ class ProjectTrustTestCase(unittest.TestCase):
             agent_attestation_claims(
                 action_name="publish_release",
                 request_id=request["request_id"],
-                request_digest=ActionAdmissionEngine(self.workspace, now=NOW).action_digests(
+                request_digest=ActionAdmissionEngine(self.workspace, now=self.now).action_digests(
                     "publish_release", request
                 )["request_digest"],
                 agent_id="agent:codex",
                 runtime="codex",
                 version="2026.08.16",
-                issued_at=NOW.isoformat().replace("+00:00", "Z"),
-                expires_at=ATTESTATION_EXPIRY,
+                issued_at=self.now.isoformat().replace("+00:00", "Z"),
+                expires_at=self.attestation_expiry,
             ),
         )
-        retired = ActionAdmissionEngine(self.workspace, now=NOW).validate("publish_release", request)
+        retired = ActionAdmissionEngine(self.workspace, now=self.now).validate("publish_release", request)
         self.assertFalse(retired["ok"])
         self.assertEqual(retired["agent_identity"]["code"], "agent_version_unenrolled")
 
@@ -254,7 +253,7 @@ class ProjectTrustTestCase(unittest.TestCase):
         request = self._signed_request()
         request.pop("agent_attestation")
 
-        decision = ActionAdmissionEngine(self.workspace, now=NOW).validate("publish_release", request)
+        decision = ActionAdmissionEngine(self.workspace, now=self.now).validate("publish_release", request)
 
         self.assertFalse(decision["ok"])
         self.assertEqual(decision["agent_identity"]["code"], "agent_attestation_missing")
@@ -263,7 +262,7 @@ class ProjectTrustTestCase(unittest.TestCase):
         request = self._signed_request()
         request["evidence"][0].pop("attestation")
 
-        decision = ActionAdmissionEngine(self.workspace, now=NOW).validate("publish_release", request)
+        decision = ActionAdmissionEngine(self.workspace, now=self.now).validate("publish_release", request)
 
         self.assertFalse(decision["ok"])
         self.assertTrue(
@@ -282,7 +281,7 @@ class ProjectTrustTestCase(unittest.TestCase):
             ),
         )
 
-        decision = ActionAdmissionEngine(self.workspace, now=NOW).validate("publish_release", request)
+        decision = ActionAdmissionEngine(self.workspace, now=self.now).validate("publish_release", request)
 
         self.assertFalse(decision["ok"])
         self.assertTrue(any(item.get("code") == "evidence_source_untrusted" for item in decision["evidence"]))
@@ -304,18 +303,18 @@ class ProjectTrustTestCase(unittest.TestCase):
             agent_attestation_claims(
                 action_name="publish_release",
                 request_id=request["request_id"],
-                request_digest=ActionAdmissionEngine(self.workspace, now=NOW).action_digests(
+                request_digest=ActionAdmissionEngine(self.workspace, now=self.now).action_digests(
                     "publish_release", request
                 )["request_digest"],
                 agent_id="agent:codex",
                 runtime="codex",
                 version="2026.08.16",
-                issued_at=NOW.isoformat().replace("+00:00", "Z"),
-                expires_at=(NOW + timedelta(minutes=16)).isoformat().replace("+00:00", "Z"),
+                issued_at=self.now.isoformat().replace("+00:00", "Z"),
+                expires_at=(self.now + timedelta(minutes=16)).isoformat().replace("+00:00", "Z"),
             ),
         )
 
-        decision = ActionAdmissionEngine(self.workspace, now=NOW).validate("publish_release", request)
+        decision = ActionAdmissionEngine(self.workspace, now=self.now).validate("publish_release", request)
 
         self.assertFalse(decision["ok"])
         self.assertEqual(decision["agent_identity"]["code"], "agent_attestation_ttl_exceeded")
@@ -332,7 +331,7 @@ class ProjectTrustTestCase(unittest.TestCase):
         self.registry.apply_change(change, [self.registry.approve_change(change, self.alice)])
         Warden(str(self.workspace)).lock_fingerprint()
 
-        decision = ActionAdmissionEngine(self.workspace, now=NOW).validate("publish_release", request)
+        decision = ActionAdmissionEngine(self.workspace, now=self.now).validate("publish_release", request)
 
         self.assertFalse(decision["ok"])
         self.assertEqual(decision["authority"]["code"], "authority_revoked")
@@ -386,7 +385,7 @@ class ProjectTrustTestCase(unittest.TestCase):
             "key_id": public_key["key_id"],
             "public_key": public_key["public_key"],
             "state": "active",
-            "registered_at": NOW.isoformat().replace("+00:00", "Z"),
+            "registered_at": self.now.isoformat().replace("+00:00", "Z"),
         }]
         self.registry.path.write_text(yaml.safe_dump(document, sort_keys=False))
         Warden(str(self.workspace)).unlock()
@@ -468,6 +467,8 @@ class ProjectTrustTestCase(unittest.TestCase):
 
 class ProjectTrustCLITestCase(unittest.TestCase):
     def setUp(self):
+        self.now = datetime.now(timezone.utc).replace(microsecond=0)
+        self.attestation_expiry = (self.now + timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
         self.root = Path(tempfile.mkdtemp())
         self.anchor_patch = patch.dict(
             os.environ, {"ENTIGRAM_TRUST_ANCHOR_DIR": str(self.root / "trust-anchors")}
@@ -480,7 +481,7 @@ class ProjectTrustCLITestCase(unittest.TestCase):
             yaml.safe_dump({"workspace_schema_version": 1, "state_ledger": ".etg/state.db"})
         )
         (self.workspace / "actions.yaml").write_text(yaml.safe_dump(action_contract(), sort_keys=False))
-        (self.workspace / "request.json").write_text(json.dumps(action_request(), indent=2))
+        (self.workspace / "request.json").write_text(json.dumps(action_request(self.now), indent=2))
         self.stdout = sys.stdout
 
     def tearDown(self):
@@ -571,7 +572,7 @@ class ProjectTrustCLITestCase(unittest.TestCase):
         success, _ = self.run_cli([
             "action", *common, "attest", "--name", "publish_release", "--request", "request.json",
             "--agent", "agent:codex", "--runtime", "codex", "--version", "2026.08.16",
-            "--identity-key", str(codex_key), "--expires-at", ATTESTATION_EXPIRY, "--out", "agent-attestation.json",
+            "--identity-key", str(codex_key), "--expires-at", self.attestation_expiry, "--out", "agent-attestation.json",
         ])
         self.assertTrue(success)
         success, output = self.run_cli([
