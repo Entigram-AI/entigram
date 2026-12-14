@@ -17,6 +17,12 @@
 * harden SQLite ledger concurrency with WAL mode and busy timeouts
 * close warning-producing registry, broker, router, and hydration resources
 
+## [2.26.10](https://github.com/Entigram-AI/entigram/compare/v2.26.9...v2.26.10) (2026-12-14)
+
+### Bug Fixes
+
+* enforce incremental model coverage during implementation ([#130](https://github.com/Entigram-AI/entigram/issues/130)) ([4b2395b](https://github.com/Entigram-AI/entigram/commit/4b2395b5c32ebbee604de6d67f45f18bdfc4cf15))
+
 ## [2.26.9](https://github.com/Entigram-AI/entigram/compare/v2.26.8...v2.26.9) (2026-11-30)
 
 ### Bug Fixes
