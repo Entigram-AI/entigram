@@ -88,6 +88,12 @@ class TestTaskContext(unittest.TestCase):
             "allow",
         )
         prepare_task(self.root, task_id="issue-123", description="Fix work.py")
+        self.assertEqual(handle_antigravity_hook(self.root, "pre-tool-use", write)["decision"], "deny")
+        from entigram.broker import EntigramBroker
+        from entigram.model_coverage import record_declaration
+        with EntigramBroker(str(self.root)) as broker:
+            record_declaration(self.root, broker.ledger, files=["work.py"], exception=True,
+                reason="Task preparation test explicitly defers application modeling")
         self.assertEqual(handle_antigravity_hook(self.root, "pre-tool-use", write)["decision"], "allow")
 
     def test_policy_drift_stales_task_context(self):

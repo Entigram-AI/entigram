@@ -80,7 +80,12 @@ class TestAgentHooks(unittest.TestCase):
         self.assertIn("ENTITY: WorkItem", context)
         self.assertIn("Pre-Handoff Gate", context)
 
-        prepare_task(self.root, task_id="test-task", description="Implement changed.py")
+        prepare_task(self.root, task_id="test-task", description="Implement changed.py", scope=["changed.py"])
+        from entigram.broker import EntigramBroker
+        from entigram.model_coverage import record_declaration
+        with EntigramBroker(str(self.root)) as broker:
+            record_declaration(self.root, broker.ledger, files=["changed.py"], exception=True,
+                reason="This fixture verifies lifecycle readiness; application behavior is intentionally unmodeled")
         allowed = handle_agent_hook(
             self.root,
             runtime="codex",

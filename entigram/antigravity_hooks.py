@@ -262,6 +262,11 @@ def _pre_invocation(
                 )
             }
         )
+    from .model_coverage import model_context, NEXT_ACTION
+    model = model_context(root)
+    steps.append({"ephemeralMessage": ("Incremental modeling is required for behavior changes. " +
+        ("Only the starter meta-schema is present. Model the actual domain. " if model["starter_only"] else "") +
+        ("No behavioral expectations are modeled. " if not model["expectations"] else "") + NEXT_ACTION)})
     budget = check_in["budget"]
     warn_text = ""
     if budget.get("warning"):
@@ -346,6 +351,25 @@ def _pre_tool_use(
             "reason": status["next_action"],
         }
 
+    from .model_coverage import coverage_status, tool_paths, behavior_path, NEXT_ACTION
+    from .task_context import load_task_context
+    from .broker import EntigramBroker
+    args = tool_call.get("args") or {}
+    explicit_paths = tool_paths(root, args)
+    targets = [p for p in explicit_paths if behavior_path(p)]
+    if explicit_paths and not targets:
+        # Model/documentation repair must remain available when earlier source
+        # edits need reconciliation. Warden, task, and cadence checks still apply.
+        return {"decision": "allow"}
+    if not explicit_paths and tool_name in {"run_command", "write_to_file", "replace_file_content", "multi_replace_file_content"}:
+        scope = (load_task_context(root) or {}).get("scope", [])
+        targets = [p for p in scope if behavior_path(p)]
+        if not targets:
+            return {"decision": "deny", "reason": "Declare explicit file scope with `etg task prepare --scope PATH` before an opaque write. " + NEXT_ACTION}
+    with EntigramBroker(str(root)) as broker:
+        coverage = coverage_status(root, broker.ledger, paths=targets)
+    if not coverage["valid"]:
+        return {"decision": "deny", "reason": "Model coverage is missing or stale for: " + ", ".join(coverage["uncovered_paths"]) + ". " + NEXT_ACTION}
     return {"decision": "allow"}
 
 
@@ -450,6 +474,12 @@ def _hook_error(event: str, message: str) -> Dict[str, Any]:
 _RECOVERY_COMMAND_TOKENS = (
     "hydrate",
     "boot",
+    "etg task cover",
+    "etg task exempt",
+    "etg task coverage",
+    "task cover",
+    "task exempt",
+    "task coverage",
     "etg task prepare",
     "task prepare",
     "etg broker preflight",
@@ -485,19 +515,65 @@ _SAFE_GIT_SUBCOMMANDS = {
 
 
 def is_lifecycle_recovery_command(command: str) -> bool:
-    if not command or not command.strip():
+    if not command or "\n" in command.strip() or any(t in command for t in ("`", "$(", "${")):
         return False
-    normalized = " ".join(command.strip().split())
-    for prefix in (
-        "python -m entigram.cli_runner.etg_cli ",
-        "python3 -m entigram.cli_runner.etg_cli ",
-        ".venv/bin/python -m entigram.cli_runner.etg_cli ",
-    ):
-        if normalized.startswith(prefix):
-            normalized = normalized[len(prefix):].strip()
-    if normalized in {"hydrate", "boot"} or normalized.startswith("hydrate ") or normalized.startswith("etg hydrate") or normalized.startswith("boot ") or normalized.startswith("etg boot"):
-        return True
-    return any(token in normalized for token in _RECOVERY_COMMAND_TOKENS)
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|<>")
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        tokens = list(lexer)
+    except ValueError:
+        return False
+    segments, current = [], []
+    for token in tokens:
+        if token == "&&":
+            if not current:
+                return False
+            segments.append(current)
+            current = []
+        elif token and all(c in ";&|<>" for c in token):
+            return False
+        else:
+            current.append(token)
+    if not current:
+        return False
+    segments.append(current)
+    for args in segments:
+        while args and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", args[0]):
+            args = args[1:]
+        if args and Path(args[0]).name == "env":
+            args = args[1:]
+            while args and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", args[0]):
+                args = args[1:]
+        if not args:
+            return False
+        binary, args = Path(args[0]).name, args[1:]
+        if re.fullmatch(r"python(?:3(?:\.\d+)?)?", binary):
+            while args and args[0] in {"-B", "-I"}:
+                args = args[1:]
+            if args[:2] != ["-m", "entigram.cli_runner.etg_cli"]:
+                return False
+            args, binary = args[2:], "etg"
+        if binary in {"hydrate", "boot"}:
+            pass
+        elif binary == "etg" and args:
+            command_name = args[0]
+            if command_name in {"hydrate", "boot", "pause", "pause-status", "resume", "usage", "eject", "change-status"}:
+                pass
+            elif tuple(args[:2]) in {
+                ("task", "prepare"), ("task", "cover"), ("task", "exempt"), ("task", "coverage"),
+                ("task", "context"), ("task", "envelope"), ("broker", "preflight"),
+                ("broker", "impact"), ("broker", "handoff"), ("broker", "status"),
+                ("broker", "recommission"), ("warden", "unlock"), ("warden", "check"),
+            }:
+                pass
+            else:
+                return False
+        else:
+            return False
+        if "--out" in args:
+            return False
+    return True
 
 
 def _segment_is_read_only(segment: str) -> bool:

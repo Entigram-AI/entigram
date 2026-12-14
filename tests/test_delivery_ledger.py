@@ -303,6 +303,12 @@ class TestBrokerDeliverySnapshots(unittest.TestCase):
             root_source.write_text("portfolio = True\n")
             ledger = LedgerManager(":memory:")
             broker = EntigramBroker(test_dir, ledger=ledger)
+            from entigram.task_context import prepare_task
+            from entigram.model_coverage import record_declaration
+            from entigram.governance.commissioner import Commissioner
+            prepare_task(Path(test_dir), task_id="artifact-fixture", description="Anchor modeled runtime behavior", scope=["portfolio.py"])
+            record_declaration(Path(test_dir), ledger, files=["portfolio.py"],
+                expectations=[Commissioner(self.SCHEMA).expectations[0].name], reason="Preserve the modeled runtime expectation")
 
             checklist = broker.commission_and_record(
                 proofs=["tests/test_loop.py passed"],
@@ -346,6 +352,12 @@ class TestBrokerDeliverySnapshots(unittest.TestCase):
             runtime_file.write_text("VALUE = 1\n")
             ledger = LedgerManager(":memory:")
             broker = EntigramBroker(test_dir, ledger=ledger)
+            from entigram.task_context import prepare_task
+            from entigram.model_coverage import record_declaration
+            from entigram.governance.commissioner import Commissioner
+            prepare_task(Path(test_dir), task_id="artifact-fixture", description="Anchor modeled runtime behavior", scope=["entigram/runtime.py"])
+            record_declaration(Path(test_dir), ledger, files=["entigram/runtime.py"],
+                expectations=[Commissioner(self.SCHEMA).expectations[0].name], reason="Preserve the modeled runtime expectation")
 
             checklist = broker.commission_and_record(
                 proofs=["tests/test_loop.py passed"],
@@ -380,6 +392,12 @@ class TestBrokerDeliverySnapshots(unittest.TestCase):
             Path(source_dir, "existing.ts").write_text("export const value = 1;\n")
             ledger = LedgerManager(":memory:")
             broker = EntigramBroker(test_dir, ledger=ledger)
+            from entigram.task_context import prepare_task
+            from entigram.model_coverage import record_declaration
+            from entigram.governance.commissioner import Commissioner
+            prepare_task(Path(test_dir), task_id="artifact-fixture", description="Anchor modeled runtime behavior", scope=["src/existing.ts"])
+            record_declaration(Path(test_dir), ledger, files=["src/existing.ts"],
+                expectations=[Commissioner(self.SCHEMA).expectations[0].name], reason="Preserve the modeled runtime expectation")
             checklist = broker.commission_and_record(
                 proofs=["tests/test_loop.py passed"],
                 agent_id="TestAgent",

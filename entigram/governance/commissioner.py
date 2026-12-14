@@ -102,14 +102,9 @@ class Commissioner:
         ledger: "Optional[LedgerManager]" = None,
     ) -> "Commissioner":
         target_path = Path(target_dir).expanduser().resolve()
-        schema_path = target_path / "schema.lds"
-        if not schema_path.exists():
-            schema_path = target_path / "draft_schema.lds"
-
-        if not schema_path.exists():
-            return cls("", ledger=ledger)
-
-        return cls(schema_path.read_text(), ledger=ledger)
+        from entigram.workspace_contract import authoritative_schema_paths
+        paths = authoritative_schema_paths(target_path)
+        return cls("\n".join(path.read_text() for path in paths), ledger=ledger)
 
     def build_checklist(
         self,
@@ -161,6 +156,8 @@ class Commissioner:
         checklist = {
             "valid": not needs_proof and not blocked,
             "expectation_count": len(items),
+            "behavior_verified": bool(items) and not needs_proof and not blocked,
+            "verification_status": "unmodeled" if not items else "verified" if not needs_proof and not blocked else "unverified",
             "items": items,
             "missing_proof_count": len(needs_proof),
             "blocked_count": len(blocked),

@@ -326,6 +326,7 @@ class EntigramBroker:
                 "relationship_count": len(rels),
                 "warnings": all_warnings,
                 "expectation_warnings": expectation_warnings,
+                "expectation_count": len(commissioner.expectations),
             }
         except Exception as e:
             import traceback
@@ -348,17 +349,29 @@ class EntigramBroker:
         commissioner = Commissioner.from_workspace(
             str(self.target_dir), ledger=self.ledger
         )
-        return commissioner.build_checklist(
+        checklist = commissioner.build_checklist(
             proofs=proofs,
             blocked_checks=blocked_checks,
             agent_id=agent_id,
             expectation_name=expectation_name,
         )
 
+        from .model_coverage import coverage_status
+        checklist["model_coverage"] = coverage_status(self.target_dir, self.ledger)
+        checklist["valid"] = checklist["valid"] and checklist["model_coverage"]["valid"]
+        if checklist["model_coverage"]["exception_count"] or not checklist["valid"]:
+            checklist["behavior_verified"] = False
+            checklist["verification_status"] = "exception" if checklist["model_coverage"]["exception_count"] else "unverified"
+        return checklist
+
     def format_commission(self, checklist: Dict[str, Any]) -> str:
         from .governance.commissioner import Commissioner
 
-        return Commissioner("").format_checklist(checklist)
+        text = Commissioner("").format_checklist(checklist)
+        if checklist.get("model_coverage"):
+            from .model_coverage import format_coverage
+            text += "\n" + format_coverage(checklist["model_coverage"])
+        return text
 
     def expectation_guard(
         self,
@@ -564,6 +577,14 @@ class EntigramBroker:
         """
         score = 0.0
         breakdown = {}
+
+        coverage = checklist.get("model_coverage") or {}
+        if not checklist.get("expectation_count") or coverage.get("exception_count") or not coverage.get("valid", True):
+            return {"score": None, "grade": "UNVERIFIED",
+                    "status": "exception" if coverage.get("exception_count") else "unmodeled" if not checklist.get("expectation_count") else "uncovered",
+                    "integrity_score": 0.20 if warden_ok else 0.0,
+                    "breakdown": {"expectations_passed": 0.0, "ledger_evidence": 0.0},
+                    "reason": "Behavior coverage is absent, incomplete, or excepted; integrity is not behavioral proof."}
 
         # 1. All commissioner expectations satisfied
         if checklist.get("valid") and checklist.get("missing_proof_count", 1) == 0:
@@ -810,6 +831,7 @@ class EntigramBroker:
                     "expectation_name": expectation_name,
                     "artifact_count": len(artifact_ids),
                     "trust_score": checklist["trust_score"]["score"],
+                    "model_coverage": checklist["model_coverage"],
                     "manifest_semantic_sha256": self._manifest_semantic_fingerprint(),
                 },
             )
@@ -862,10 +884,17 @@ class EntigramBroker:
         from .governance.commissioner import Commissioner
 
         report("2/5 verifying expectations and schema contract")
-        commissioner = Commissioner.from_workspace(
-            str(self.target_dir), ledger=self.ledger
-        )
-        checklist = commissioner.build_checklist(persist_evidence=False)
+        from .model_coverage import coverage_status
+        try:
+            commissioner = Commissioner.from_workspace(str(self.target_dir), ledger=self.ledger)
+            checklist = commissioner.build_checklist(persist_evidence=False)
+            coverage = coverage_status(self.target_dir, self.ledger)
+        except (ValueError, OSError, KeyError) as exc:
+            checklist = {"valid": False, "expectation_count": 0, "verification_status": "unverified"}
+            coverage = {"valid": False, "status": "invalid", "entries": [], "uncovered_paths": [],
+                        "exception_count": 0, "error": str(exc),
+                        "next_action": "Correct the authoritative model configuration before continuing."}
+        checklist["valid"] = checklist["valid"] and coverage["valid"]
         warden_ok = self.warden.verify_integrity()
         integrity_state = self.warden.integrity_state()
         pending_contract_change = self.warden.has_pending_contract_change()
@@ -1004,6 +1033,8 @@ class EntigramBroker:
         ])
 
         recommendations = []
+        if not coverage["valid"]:
+            recommendations.append(coverage["next_action"])
         if not checklist.get("valid", False):
             recommendations.append("Resolve missing or blocked expectation proof.")
         if warden_status != "intact":
@@ -1056,6 +1087,8 @@ class EntigramBroker:
             "contract_differences": integrity_state.get("differences", []),
             "integrity_error": integrity_state.get("error") or artifact_configuration_error,
             "current_schema_hash": current_schema_hash,
+            "model_coverage": coverage if coverage["entries"] or not coverage["valid"] else (snapshot.get("metadata") or {}).get("model_coverage", coverage),
+            "verification_status": "exception" if coverage["exception_count"] else "unverified" if not checklist["valid"] else checklist.get("verification_status", "unmodeled"),
             "expectation_count": checklist.get("expectation_count", 0),
             "missing_proof_count": checklist.get("missing_proof_count", 0),
             "blocked_count": checklist.get("blocked_count", 0),
@@ -1127,6 +1160,9 @@ class EntigramBroker:
                 f"{path} expected={difference.get('expected_checksum')} "
                 f"actual={difference.get('actual_checksum')}"
             )
+        if status.get("model_coverage"):
+            from .model_coverage import format_coverage
+            lines.append(format_coverage(status["model_coverage"]))
         for artifact in status.get("unanchored_artifacts", []):
             lines.append(f"  {artifact.get('status')}: {artifact.get('path')}")
 
