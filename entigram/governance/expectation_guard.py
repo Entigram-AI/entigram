@@ -61,11 +61,23 @@ class ExpectationGuard:
             }
             return initial
 
+        from entigram.model_coverage import coverage_status
+        coverage = coverage_status(self.target_dir, self.ledger)
+        if not coverage["valid"]:
+            initial["valid"] = False
+            initial["behavior_verified"] = False
+            initial["verification_status"] = "unmodeled" if not initial.get("expectation_count") else "unverified"
+            initial["model_coverage"] = coverage
+            initial["guard"] = {"valid": False, "ran_validation_checks": False,
+                                "verification_results": [], "handoff_verdict": "UNMODELED"}
+            return initial
+
         verification_results: List[Dict[str, Any]] = []
         if run_validation_checks:
+            affected = {name for entry in coverage["entries"] if entry["mode"] == "covered" for name in entry["expectations"]}
             missing = [
                 item for item in initial.get("items", [])
-                if item.get("status") not in (STATUS_PASSED, STATUS_BLOCKED)
+                if item.get("status") != STATUS_BLOCKED and (item.get("status") != STATUS_PASSED or item.get("name") in affected)
             ]
             for item in missing:
                 result = self._run_validation_check(
@@ -82,16 +94,27 @@ class ExpectationGuard:
             expectation_name=expectation_name,
             persist_evidence=True,
         )
+        coverage = coverage_status(self.target_dir, self.ledger)
+        final["valid"] = final["valid"] and coverage["valid"] and all(r["passed"] for r in verification_results)
+        final["model_coverage"] = coverage
+        if coverage["exception_count"] or not final["valid"]:
+            final["behavior_verified"] = False
+            final["verification_status"] = "exception" if coverage["exception_count"] else "unverified"
+        verdict = ("FAILED" if not final.get("valid") else "EXCEPTION" if coverage["exception_count"]
+                   else "UNMODELED" if not final.get("expectation_count") else "PASSED")
         final["guard"] = {
             "valid": final.get("valid", False),
             "ran_validation_checks": run_validation_checks,
             "verification_results": verification_results,
-            "handoff_verdict": "PASSED" if final.get("valid") else "FAILED",
+            "handoff_verdict": verdict,
         }
         return final
 
     def format_result(self, result: Dict[str, Any]) -> str:
         lines = [self.commissioner.format_checklist(result)]
+        if result.get("model_coverage"):
+            from entigram.model_coverage import format_coverage
+            lines.append(format_coverage(result["model_coverage"]))
         guard = result.get("guard") or {}
         verification_results = guard.get("verification_results") or []
 

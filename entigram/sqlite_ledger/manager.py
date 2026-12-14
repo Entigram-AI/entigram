@@ -1343,21 +1343,30 @@ class LedgerManager:
         expectation_name: Optional[str] = None,
         passed_only: bool = False,
         limit: int = 50,
+        *,
+        evidence_type: Optional[str] = None,
+        artifact_ref: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """Retrieves delivery evidence records."""
+        """Retrieves delivery evidence records, including scoped model declarations."""
         conn = self._get_connection()
         try:
             conditions, params = [], []
             if expectation_name:
                 conditions.append("expectation_name = ?")
                 params.append(expectation_name)
+            if evidence_type is not None:
+                conditions.append("evidence_type = ?")
+                params.append(evidence_type)
+            if artifact_ref is not None:
+                conditions.append("artifact_ref = ?")
+                params.append(artifact_ref)
             if passed_only:
                 conditions.append("passed = 1")
             where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
             cursor = conn.execute(
                 f"SELECT id, evidence_type, expectation_name, artifact_ref, command, "
                 f"result_summary, passed, agent_id, observed_at "
-                f"FROM delivery_evidence {where} ORDER BY observed_at DESC LIMIT ?",
+                f"FROM delivery_evidence {where} ORDER BY observed_at DESC, id DESC LIMIT ?",
                 params + [limit],
             )
             return [

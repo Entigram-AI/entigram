@@ -129,7 +129,7 @@ ATTRIBUTES:
 ENTITY: Entigram_Delivery_Evidence
 ATTRIBUTES:
   - .id (UUID)
-  - evidence_type (String) # test_run, command_output, artifact_review, human_review, runtime_observation
+  - evidence_type (String) # test_run, command_output, artifact_review, human_review, runtime_observation, model_change_declaration
   - artifact_ref (String, MUST)
   - command (String)
   - result_summary (Text)
@@ -415,6 +415,13 @@ EXPECTATION: Agent Delivery Proof {
   implementation_rule: Every material agent delivery should be traceable to Entigram_Expectation and Entigram_Delivery_Evidence, with Entigram_Delivery_Evaluation used when quality or risk must be judged.
   validation_check: python -m unittest tests.test_entigram_self_improvement_model
   proof: python -m unittest tests.test_entigram_self_improvement_model
+}
+
+EXPECTATION: Incremental Model Coverage {
+  developer_expectation: Entigram must maintain domain modeling during implementation and clearly disclose absent behavioral coverage.
+  implementation_rule: entigram/model_coverage.py, entigram/task_context.py, entigram/injector.py, entigram/agent_hooks.py, entigram/antigravity_hooks.py, entigram/broker.py, entigram/governance/commissioner.py, entigram/governance/expectation_guard.py, entigram/sqlite_ledger/manager.py, and entigram/cli_runner/etg_cli.py must require file-specific task/model/content-bound coverage declarations or recorded exceptions for behavior changes. Missing expectations must never yield PASSED or a numeric behavioral trust score. Exceptions are ledger records and never validation proof.
+  validation_check: python -m unittest tests.test_model_coverage
+  proof: python -m unittest tests.test_model_coverage
 }
 
 EXPECTATION: Out-of-the-box Expectation Guard {

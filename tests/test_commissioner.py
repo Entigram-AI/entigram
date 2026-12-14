@@ -252,9 +252,10 @@ class TestCommissioner(unittest.TestCase):
         self.assertEqual(result["guard"]["handoff_verdict"], "PASSED")
 
     def test_expectation_guard_runs_python_file_validation_check(self):
-        Path(self.test_dir, "guard_check.py").write_text("import sys\nsys.exit(0)\n")
+        Path(self.test_dir, "tests").mkdir(exist_ok=True)
+        Path(self.test_dir, "tests", "guard_check.py").write_text("import sys\nsys.exit(0)\n")
         Path(self.test_dir, "schema.lds").write_text(
-            command_expectation_schema("guard_check.py")
+            command_expectation_schema("tests/guard_check.py")
         )
 
         result = EntigramBroker(self.test_dir).expectation_guard(agent_id="GuardAgent")

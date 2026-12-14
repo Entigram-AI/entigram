@@ -374,6 +374,8 @@ def _internal_hook_request(
         return "pre-invocation", {"conversationId": conversation_id}
     if normalized_event in {"pre-tool-use", "post-tool-use"}:
         tool_input = payload.get("tool_input") or payload.get("toolInput") or {}
+        if isinstance(tool_input, str):
+            tool_input = {"input": tool_input}
         if not isinstance(tool_input, dict):
             tool_input = {}
         tool_name = str(payload.get("tool_name") or payload.get("toolName") or "")
@@ -390,7 +392,7 @@ def _internal_hook_request(
             "conversationId": conversation_id,
             "toolCall": {
                 "name": "run_command" if tool_name == "Bash" else "write_to_file",
-                "args": {"CommandLine": command},
+                "args": {**tool_input, "CommandLine": command},
             },
         }
     if normalized_event == "stop":

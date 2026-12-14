@@ -328,3 +328,54 @@ For an older workspace reporting `sh: etg: command not found`, run
 Reinstall hooks after moving or removing the CLI/Python installation. Changing
 the requested tool to bash or zsh cannot repair a hook that fails before the tool
 starts. Keep the gate enabled while repairing its launcher.
+
+## Incremental model coverage
+
+Modeling is part of implementation, including exploratory work. Startup context
+warns about the starter meta-schema and absent expectations in existing as well
+as newly initialized workspaces. No application behavior is inferred from a
+checksum, file name, or a successful handoff.
+
+Prepare the task with explicit file scope, add or update domain entities and
+EXPECTATION blocks through the governed schema-change flow, then bind source
+paths to the expectations they must preserve:
+
+```bash
+etg task prepare --id rover-stop --description-file task.txt --scope rover.py
+etg task cover --file rover.py --expectation "Stop Near Wall" --reason "Preserve close-contact stopping"
+# edit rover.py, update the model if discoveries change the contract
+etg task cover --file rover.py --expectation "Stop Near Wall" --reason "Reviewed the updated stop behavior against its invariant"
+etg broker handoff
+etg broker status
+```
+
+Coverage names must resolve to authoritative expectations with validation checks;
+optional `--entity` references must name application entities. Declarations bind
+the prepared task, every authoritative model digest, and exact file contents.
+An edit, deletion, task replacement, or model change invalidates the applicable
+declaration. Both native write admission and delivery reconcile pending changes,
+so repeated edits to one file cannot evade the modeling requirement. Mapped
+validation checks run again at handoff; a previous pass cannot hide a new failure.
+
+For an intentional gap or a source edit that does not affect behavior, record a
+specific explanation instead of inventing coverage:
+
+```bash
+etg task exempt --file rover.py --reason "Exploratory sensor tuning; close-contact behavior remains unverified"
+etg task coverage
+```
+
+Exceptions are append-only evidence associated with the recording agent, never
+assertions of human approval or successful validation. They remain visible after
+delivery and must be renewed after edits. Guard output is EXCEPTION for excepted
+changes and UNMODELED when no expectations exist. Behavioral trust is UNVERIFIED
+without a numeric score whenever coverage is absent, incomplete, or excepted.
+Delivery integrity can be current while behavioral verification is unmodeled;
+status reports both facts.
+
+Documentation, test files, and model artifacts do not require behavior coverage.
+Read-only discovery remains available. Opaque shell/tool writes require explicit
+file scope; ordinary filesystem permissions still belong to the agent host.
+Unknown shell side effects and edits made outside native hooks are reconciled
+before the next admitted write and at delivery, rather than claimed to have been
+prevented. CI and other adapter exceptions do not waive model coverage at delivery.

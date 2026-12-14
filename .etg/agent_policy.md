@@ -16,6 +16,19 @@ duplicating handoff rules.
    `etg broker preflight --file <path>` and
    `etg broker impact --file <path>`.
 
+## Incremental Modeling
+
+Maintain the domain model as discoveries and behavior changes occur. A starter
+meta-schema does not model the application. Before changing implementation,
+map each affected source/configuration file to a modeled EXPECTATION with a
+validation check using `etg task cover --file PATH --expectation NAME --reason WHY`.
+Update the governed schema when new domain facts or invariants are established;
+follow the unlock, review, and accepted-contract-change flow. For a justified
+unmodeled or nonbehavioral source edit, use `etg task exempt --file PATH --reason WHY`.
+Declarations are task-, model-, and content-specific: renew them after edits,
+before further writes and handoff. Exceptions are audited gaps, never proof.
+Read-only discovery and edits to documentation/model artifacts remain available.
+
 ## Governance Rules
 
 - Treat `schema.lds` as the closed-world contract for entities and attributes.

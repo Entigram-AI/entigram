@@ -129,7 +129,12 @@ class TestAntigravityHooks(unittest.TestCase):
 
     def test_ignore_policy_change_invalidates_ready_context(self):
         payload = {"conversationId": "changed-ignore-policy"}
-        prepare_task(self.root, task_id="test-task", description="Implement work.py")
+        prepare_task(self.root, task_id="test-task", description="Implement work.py", scope=["work.py"])
+        from entigram.broker import EntigramBroker
+        from entigram.model_coverage import record_declaration
+        with EntigramBroker(str(self.root)) as broker:
+            record_declaration(self.root, broker.ledger, files=["work.py"], exception=True,
+                reason="Fixture tests context readiness and file-count cadence, with behavior explicitly unmodeled")
         handle_antigravity_hook(self.root, "pre-invocation", payload)
         (self.root / ".etgignore").write_text("runtime.log\n")
         result = handle_antigravity_hook(self.root, "pre-tool-use", self._write_payload(payload["conversationId"]))
@@ -165,7 +170,12 @@ class TestAntigravityHooks(unittest.TestCase):
         self.assertFalse(any("toolCall" in step for step in injected))
         self.assertIn("0/15", injected[-1]["ephemeralMessage"])
 
-        prepare_task(self.root, task_id="test-task", description="Implement work.py")
+        prepare_task(self.root, task_id="test-task", description="Implement work.py", scope=["work.py"])
+        from entigram.broker import EntigramBroker
+        from entigram.model_coverage import record_declaration
+        with EntigramBroker(str(self.root)) as broker:
+            record_declaration(self.root, broker.ledger, files=["work.py"], exception=True,
+                reason="Fixture tests context readiness and file-count cadence, with behavior explicitly unmodeled")
         allowed = handle_antigravity_hook(self.root, "pre-tool-use", write)
         self.assertEqual(allowed["decision"], "allow")
 

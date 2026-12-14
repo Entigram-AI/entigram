@@ -303,7 +303,9 @@ def _workspace_relative_path(target_dir, changed_file):
 
 
 def _build_agent_preflight(target_dir, changed_file, impact):
+    from entigram.model_coverage import behavior_path, model_context, NEXT_ACTION
     rel_path = _workspace_relative_path(target_dir, changed_file)
+    modeling_required = behavior_path(rel_path)
     governed_files = {
         "schema.lds",
         "schema.ttl",
@@ -348,10 +350,15 @@ def _build_agent_preflight(target_dir, changed_file, impact):
     elif rel_path.startswith(".etg/"):
         risk = "high"
         warnings.append("This .etg file may affect workspace governance state.")
-    elif rel_path in implementation_files or rel_path.startswith(implementation_prefixes):
+    elif modeling_required or rel_path in implementation_files or rel_path.startswith(implementation_prefixes):
         risk = "medium"
     else:
         risk = "low"
+
+    if modeling_required:
+        next_steps.insert(0, NEXT_ACTION)
+        if not impact.get("expectations"):
+            warnings.append("No modeled expectation references this path. Missing coverage is not evidence of no impact.")
 
     if impact.get("expectations"):
         warnings.append("Modeled expectations reference this change path.")
@@ -361,6 +368,7 @@ def _build_agent_preflight(target_dir, changed_file, impact):
     return {
         "file": rel_path,
         "risk": risk,
+        "modeling_required": modeling_required,
         "requires_impact": risk in {"medium", "high", "critical"} or bool(impact.get("expectations")),
         "requires_handoff": risk in {"medium", "high", "critical"},
         "requires_warden_lock": requires_warden_lock,
@@ -368,6 +376,12 @@ def _build_agent_preflight(target_dir, changed_file, impact):
         "warnings": warnings,
         "next_steps": next_steps,
     }
+
+
+def _format_trust_score(score):
+    if score.get("score") is None:
+        return "Trust score: UNVERIFIED (" + score.get("status", "unmodeled") + "); integrity is not behavioral proof."
+    return f"Trust score: {score.get('score', 0):.0%} (Grade {score.get('grade', '?')})"
 
 
 def _format_agent_preflight(preflight):
@@ -674,6 +688,7 @@ def _concise_hydration_payload(full_payload: dict, schema_content: str) -> dict:
                 default=0,
             ),
             "blocked_count": status.get("blocked_count", 0),
+            "modeling": boot.get("modeling", {}),
             "action_admission": boot.get("action_admission", {}),
             "project_trust": boot.get("project_trust", {}),
             "task_context": boot.get("task_context", {}),
@@ -901,6 +916,10 @@ def get_hydration_vector(
     if schema_path.exists():
         schema_content = schema_path.read_text()
 
+    from entigram.model_coverage import model_context, NEXT_ACTION
+    modeling = model_context(target_path)
+    modeling["required_for_behavior_changes"] = True
+    modeling["next_action"] = NEXT_ACTION
     agent_policy_path = entigram_dir / "agent_policy.md"
     agent_policy = ""
     if agent_policy_path.exists():
@@ -937,6 +956,7 @@ def get_hydration_vector(
             "packages": list(manifest.get("packages", {}).keys()),
             "agent_policy_path": ".etg/agent_policy.md",
             "agent_policy": agent_policy,
+            "modeling": modeling,
             "agent_governance": adapter_status,
             "physical_laws": schema_content,
             "commissioner": commissioner_checklist,
@@ -1163,6 +1183,18 @@ def _main():
     task_context_parser.add_argument(
         "--json", action="store_true", dest="json_output", help="Output stable JSON"
     )
+
+    for name in ("cover", "exempt", "coverage"):
+        declaration_parser = task_subparsers.add_parser(name, help="Record or inspect incremental model coverage")
+        declaration_parser.add_argument("--dir", help="Target workspace directory")
+        declaration_parser.add_argument("--json", action="store_true", dest="json_output")
+        if name != "coverage":
+            declaration_parser.add_argument("--file", action="append", required=True, dest="files")
+            declaration_parser.add_argument("--reason", required=True)
+            declaration_parser.add_argument("--agent", help="Recording agent; does not assert human approval")
+            if name == "cover":
+                declaration_parser.add_argument("--expectation", action="append", required=True, dest="expectations")
+                declaration_parser.add_argument("--entity", action="append", default=[], dest="entities")
 
     pause_parser = subparsers.add_parser("pause", help="Pause workspace governance and compact Entigram context")
     pause_parser.add_argument("--dir", help="Target directory (defaults to current workspace)")
@@ -2716,6 +2748,27 @@ def _main():
         else:
             print(format_governance_report(result))
     elif args.command == "task":
+        if args.task_command in {"cover", "exempt", "coverage"}:
+            from entigram.broker import EntigramBroker
+            from entigram.model_coverage import record_declaration, coverage_status, format_coverage
+            target_path = _resolve_workspace_dir(args.dir)
+            try:
+                with EntigramBroker(str(target_path), read_only=args.task_command == "coverage") as coverage_broker:
+                    if args.task_command == "coverage":
+                        result = coverage_status(target_path, coverage_broker.ledger)
+                    else:
+                        result = record_declaration(target_path, coverage_broker.ledger, files=args.files,
+                            reason=args.reason, expectations=getattr(args, "expectations", []),
+                            entities=getattr(args, "entities", []), exception=args.task_command == "exempt", agent=args.agent)
+                print(json.dumps(result, indent=2, sort_keys=True) if args.json_output else
+                      format_coverage(result) if args.task_command == "coverage" else
+                      f"Model declaration recorded for {len(result['declarations'])} file(s). Renew after editing.")
+                if not result.get("ok", result.get("valid", False)):
+                    sys.exit(1)
+            except (ValueError, OSError) as exc:
+                print(json.dumps({"ok": False, "error": str(exc)}) if args.json_output else f"Model coverage refused: {exc}")
+                sys.exit(1)
+            return
         if args.task_command not in {"prepare", "context", "envelope"}:
             print("Use `etg task prepare` or `etg task context`.")
             sys.exit(2)
@@ -4885,7 +4938,9 @@ RELATIONSHIPS:
                     print(f"⚠️  {len(e_warns)} expectation-to-test mapping warning(s):")
                     for w in e_warns:
                         print(f"   [{w['code']}] {w['message']}")
-                elif result.get("expectation_count", 0) == 0 or not result.get("expectation_warnings"):
+                elif not result.get("expectation_count", 0):
+                    print("   Behavioral verification: UNMODELED. Add expectations and validation checks.")
+                elif not result.get("expectation_warnings"):
                     print("   ✅ All modeled expectations have resolvable validation_check paths.")
             else:
                 print(f"❌ Model invalid: {result['error']}")
@@ -5289,18 +5344,18 @@ RELATIONSHIPS:
                     grade = ts.get("grade", "?")
                     score = ts.get("score", 0.0)
                     print(f"\n📦 Delivery snapshot: {snap}")
-                    print(f"🎯 Trust score: {score:.0%} (Grade {grade})")
+                    print(_format_trust_score(ts))
                     bkd = ts.get("breakdown", {})
                     for k, v in bkd.items():
                         if isinstance(v, (int, float)):
                             print(f"   {k}: {v:.0%}")
                         else:
                             print(f"   {k}: {v}")
-                    print("✅ Handoff gate: PASSED. This delivery is anchored.")
+                    print("✅ Handoff gate: PASSED. Modeled checks are verified; delivery integrity is anchored." if result.get("verification_status") == "verified" else "Delivery integrity: anchored. Behavioral verification: " + result.get("verification_status", "unmodeled") + ".")
                 else:
                     ts = result.get("trust_score", {})
                     if ts:
-                        print(f"\n🎯 Trust score: {ts.get('score', 0):.0%} (Grade {ts.get('grade', 'F')})")
+                        print("\n" + _format_trust_score(ts))
                     print("\n❌ Handoff gate: FAILED. Resolve missing proofs before delivering.")
             if not result["valid"]:
                 sys.exit(1)
@@ -5576,7 +5631,7 @@ RELATIONSHIPS:
                     snap = deliver_result.get("snapshot_id", "unknown")
                     ts = deliver_result.get("trust_score", {})
                     print(f"\nDelivery snapshot: {snap}")
-                    print(f"Trust score: {ts.get('score', 0.0):.0%} (Grade {ts.get('grade', '?')})")
+                    print(_format_trust_score(ts))
                 else:
                     print("\nHandoff gate: FAILED. Resolve missing proofs before delivering.")
             if not deliver_result["valid"]:

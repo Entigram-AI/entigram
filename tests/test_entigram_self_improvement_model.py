@@ -131,6 +131,7 @@ class TestEntigramSelfImprovementModel(unittest.TestCase):
                 "python -m unittest tests.test_hydration passed",
                 "python -m unittest tests.test_agent_orchestration passed",
                 "python -m unittest tests.test_workspace_lifecycle passed",
+                "python -m unittest tests.test_model_coverage passed",
             ]
         )
 
@@ -141,6 +142,7 @@ class TestEntigramSelfImprovementModel(unittest.TestCase):
         self.assertIn("Agent Hibernation Protocol", names)
         self.assertIn("Transparent Token Attribution", names)
         self.assertIn("Reversible Workspace Lifecycle", names)
+        self.assertIn("Incremental Model Coverage", names)
         self.assertIn("Out-of-the-box Expectation Guard", names)
         self.assertIn("Release Orchestration", names)
         self.assertIn("Agent Policy Discoverability", names)

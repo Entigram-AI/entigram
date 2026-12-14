@@ -266,7 +266,7 @@ ATTRIBUTES:
 ENTITY: Entigram_Delivery_Evidence
 ATTRIBUTES:
   - .id (UUID)
-  - evidence_type (String) # test_run, command_output, artifact_review, human_review, runtime_observation
+  - evidence_type (String) # test_run, command_output, artifact_review, human_review, runtime_observation, model_change_declaration
   - artifact_ref (String, MUST)
   - command (String)
   - result_summary (Text)
@@ -592,6 +592,13 @@ EXPECTATION: Reversible Workspace Lifecycle {
   implementation_rule: `etg pause` must compact and back up Entigram-owned context, `etg resume` must restore it with conflict detection, and `etg eject` must validate a private archive before removing `.etg` or marked instruction blocks.
   validation_check: python -m unittest tests.test_workspace_lifecycle
   proof: python -m unittest tests.test_workspace_lifecycle
+}
+
+EXPECTATION: Incremental Model Coverage {
+  developer_expectation: Entigram must maintain domain modeling during implementation and clearly disclose absent behavioral coverage.
+  implementation_rule: entigram/model_coverage.py, entigram/task_context.py, entigram/injector.py, entigram/agent_hooks.py, entigram/antigravity_hooks.py, entigram/broker.py, entigram/governance/commissioner.py, entigram/governance/expectation_guard.py, entigram/sqlite_ledger/manager.py, and entigram/cli_runner/etg_cli.py must require file-specific task/model/content-bound coverage declarations or recorded exceptions for behavior changes. Missing expectations must never yield PASSED or a numeric behavioral trust score. Exceptions are ledger records and never validation proof.
+  validation_check: python -m unittest tests.test_model_coverage
+  proof: python -m unittest tests.test_model_coverage
 }
 
 EXPECTATION: Out-of-the-box Expectation Guard {
