@@ -1,0 +1,486 @@
+"""Bounded programs over host-owned operations, without Python eval/exec.
+
+This is an interpreter for a deliberately small Python-shaped language, not an
+arbitrary-code sandbox. Only registered callbacks can perform effects. They keep
+their credentials, authorization and I/O deadlines outside the program runtime.
+"""
+from __future__ import annotations
+
+import ast
+import copy
+import hashlib
+import json
+import math
+import operator
+import re
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from .governance.hydrated_mediator import HydratedPolicyMediator
+from .governance.action_admission import decision_event
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def digest(value):
+    return hashlib.sha256(canonical(value).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class OperationResult:
+    status: str
+    value: Any = None
+
+
+@dataclass(frozen=True)
+class Operation:
+    name: str
+    description: str
+    parameters: dict
+    handler: Callable[[dict], OperationResult]
+    authorize: Callable[[dict], dict]
+    read_only: bool = False
+    repeatable: bool = False
+
+    def contract(self):
+        return {"name": self.name, "description": self.description, "parameters": self.parameters,
+                "read_only": self.read_only, "repeatable": self.repeatable}
+
+
+@dataclass(frozen=True)
+class ProgramLimits:
+    source_bytes: int = 32768
+    ast_nodes: int = 3000
+    steps: int = 10000
+    calls: int = 64
+    items: int = 1000
+    value_bytes: int = 262144
+    output_bytes: int = 32768
+    seconds: float = 10.0
+
+
+class ProgramError(ValueError):
+    def __init__(self, code, status="error"):
+        self.code, self.status = code, status
+        super().__init__(code)
+
+
+class ProgrammaticExecutor:
+    """A narrow capability boundary with mandatory admission and durable receipts.
+
+    The host supplies *both* a mediator and a live authorizer for every binding.
+    Discovery and code never create grants. The ledger API must commit started
+    receipts before callbacks; ambiguous attempts are never resumed or retried.
+    """
+    def __init__(self, operations, mediator: HydratedPolicyMediator, ledger, *, scope_id: str,
+                 scope_is_live: Callable[[], bool],
+                 limits: ProgramLimits | None = None):
+        if not isinstance(scope_id, str) or not scope_id or not callable(scope_is_live):
+            raise ValueError("A host-owned authorization scope is required")
+        self.limits = limits or ProgramLimits()
+        if (any(type(v) is not int or v <= 0 for k, v in vars(self.limits).items() if k != "seconds")
+                or type(self.limits.seconds) not in {int, float}
+                or not math.isfinite(self.limits.seconds) or self.limits.seconds <= 0):
+            raise ValueError("Program limits require positive integer bounds and a finite deadline")
+        self._scope_is_live = scope_is_live
+        self._operations = {}
+        for op in operations:
+            if (not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,95}", op.name)
+                    or op.name in self._operations or not callable(op.handler) or not callable(op.authorize)
+                    or type(op.read_only) is not bool or type(op.repeatable) is not bool
+                    or op.repeatable and op.parameters.get("x-entigram-repeatable") is not True):
+                raise ValueError("Operations require unique safe names, handlers and live authorizers")
+            bound = Operation(op.name, op.description, copy.deepcopy(op.parameters), op.handler, op.authorize,
+                              op.read_only, op.repeatable)
+            if not isinstance(bound.parameters, dict):
+                raise ValueError("Operation parameters must be a JSON Schema object")
+            self._operations[op.name] = bound
+        self._mediator, self._ledger = mediator, ledger
+        self._contracts = {name: digest(op.contract()) for name, op in self._operations.items()}
+        self.catalog_digest = digest([self._operations[n].contract() for n in sorted(self._operations)])
+        self.scope_digest = digest({"scope": scope_id, "policy": mediator.policy_context})
+        self._lock = threading.Lock()
+        for op in self._operations.values():
+            self._check_contract(op)
+
+    def _check_contract(self, op):
+        declared = next((t for t in self._mediator.tools if t["name"] == op.name), None)
+        if (not declared or declared["parameters"] != op.parameters
+                or digest(op.contract()) != self._contracts[op.name]):
+            raise ProgramError("OPERATION_CONTRACT_CHANGED", "denied")
+
+    def _check_scope(self):
+        try:
+            live = self._scope_is_live() is True
+        except Exception:
+            live = False
+        if not live:
+            raise ProgramError("AUTHORIZATION_SCOPE_INACTIVE", "denied")
+
+    def discover(self, query="", *, detail="summary", limit=5, offset=0):
+        self._check_scope()
+        if (not isinstance(query, str) or len(query) > 200 or detail not in {"names", "summary", "full"}
+                or type(limit) is not int or not 1 <= limit <= 20 or type(offset) is not int or offset < 0):
+            raise ProgramError("INVALID_DISCOVERY_REQUEST")
+        terms = re.findall(r"[a-z0-9]+", query.casefold())
+        ranked = []
+        for op in self._operations.values():
+            text = (op.name + " " + op.description).casefold()
+            score = sum(term in text for term in terms)
+            if not terms or score:
+                ranked.append((-score, op.name, op))
+        ranked.sort(key=lambda row: row[:2])
+        selected = []
+        for _, _, op in ranked[offset:offset + limit]:
+            self._check_contract(op)
+            item = {"name": op.name}
+            if detail != "names":
+                item.update(description=op.description, read_only=op.read_only,
+                            mediator_ready=self._mediator.evaluate_tool_readiness(op.name)["enabled"],
+                            authorization="fresh_host_check_required",
+                            contract_digest=self._contracts[op.name])
+            if detail == "full":
+                item["parameters"] = copy.deepcopy(op.parameters)
+            selected.append(item)
+        result = {"ok": True, "operations": selected, "catalog_digest": self.catalog_digest,
+                "next_offset": offset + limit if offset + limit < len(ranked) else None,
+                "authority": "Discovery is metadata; every execution requires fresh admission."}
+        self._check_scope()
+        return self._value(result)
+
+    def execute(self, execution_id: str, source: str, *, cancel=None):
+        return self._execute(execution_id, source, cancel=cancel)
+
+    def invoke(self, execution_id: str, operation: str, arguments: dict, *, cancel=None):
+        """Native-shaped SDK dispatch through the identical admission/journal path."""
+        return self._execute(execution_id, None, direct=(operation, arguments), cancel=cancel)
+
+    def _visible_report(self, report):
+        # Ledger I/O may block after an earlier scope check. Historical and
+        # newly committed data require current access at the return boundary.
+        try:
+            self._check_scope()
+        except ProgramError as exc:
+            return {**report, "ok": False, "status": exc.status, "error": exc.code,
+                    "results": [], "receipts": []}
+        return report
+
+    def _execute(self, execution_id, source, *, direct=None, cancel=None):
+        # Serialize the shared mediator and callback boundary. Hosts can create
+        # independent read-only executors; this runtime never parallelizes effects.
+        with self._lock:
+            try:
+                if not isinstance(execution_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}", execution_id):
+                    execution_id = None
+                    raise ProgramError("INVALID_EXECUTION_ID", "denied")
+                self._check_scope()
+                if direct is None:
+                    tree = self._parse(source)
+                    request = {"program": source}
+                else:
+                    name, arguments = direct
+                    if name not in self._operations or not isinstance(arguments, dict):
+                        raise ProgramError("INVALID_DIRECT_OPERATION")
+                    arguments = self._value(arguments)
+                    request = {"operation": name, "arguments": arguments}
+                claim = self._ledger.claim_programmatic_run(execution_id, digest(request), self.scope_digest, self.catalog_digest)
+                self._check_scope()
+            except Exception as exc:
+                return {"ok": False, "status": "denied", "error": getattr(exc, "code", "INVALID_EXECUTION_BINDING"),
+                        "execution_id": execution_id, "replayed": False, "results": [], "receipts": []}
+            if not claim["created"]:
+                if claim["report"] is not None:
+                    return self._visible_report({**claim["report"], "replayed": True})
+                return self._visible_report({"ok": False, "status": "unknown", "error": "PRIOR_EXECUTION_UNCONFIRMED",
+                        "execution_id": execution_id, "replayed": True, "results": [],
+                        "receipts": self._ledger.get_programmatic_receipts(execution_id)})
+            state = {"id": execution_id, "env": {}, "results": [], "receipts": [], "steps": 0,
+                     "started": time.monotonic(), "calls": 0, "cancel": cancel}
+            status, error = "success", None
+            try:
+                if direct is None:
+                    self._block(tree.body, state)
+                else:
+                    self._emit(self._call(name, arguments, state), state)
+            except ProgramError as exc:
+                status, error = exc.status, exc.code
+            except Exception:
+                status, error = "error", "INVALID_PROGRAM_VALUE"
+            try:
+                self._check_scope()
+            except ProgramError as exc:
+                status, error = exc.status, exc.code
+                state["results"] = []
+            report = {"ok": status == "success", "status": status, "execution_id": execution_id,
+                      "replayed": False, "results": state["results"], "receipts": state["receipts"],
+                      "pending_obligations": {"initial_inspection": self._mediator.initial_inspection_pending(),
+                                              "finalization": self._mediator.finalization_pending()},
+                      "metrics": {"operations": state["calls"], "interpreter_steps": state["steps"],
+                                  "elapsed_ms": round((time.monotonic()-state["started"])*1000, 3)}}
+            if error:
+                report["error"] = error
+            try:
+                self._ledger.finish_programmatic_run(execution_id, report)
+            except Exception:
+                # A callback may have applied. Do not return selected data as a
+                # confirmed result when final receipt durability is unavailable.
+                return self._visible_report({**report, "ok": False, "status": "unknown", "error": "FINAL_RECEIPT_UNCONFIRMED", "results": []})
+            return self._visible_report(report)
+
+    def _parse(self, source):
+        if (not isinstance(source, str) or len(source) > self.limits.source_bytes
+                or len(source.encode()) > self.limits.source_bytes):
+            raise ProgramError("PROGRAM_SOURCE_LIMIT")
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError, RecursionError):
+            raise ProgramError("INVALID_PROGRAM_SYNTAX") from None
+        allowed = (ast.Module, ast.Assign, ast.Expr, ast.For, ast.If, ast.Name, ast.Load, ast.Store,
+                   ast.Constant, ast.List, ast.Tuple, ast.Dict, ast.Subscript, ast.Call, ast.keyword,
+                   ast.Attribute, ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare,
+                   ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Mod, ast.USub, ast.Not, ast.And, ast.Or,
+                   ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.In, ast.NotIn)
+        nodes = list(ast.walk(tree))
+        if len(nodes) > self.limits.ast_nodes:
+            raise ProgramError("PROGRAM_AST_LIMIT")
+        for node in nodes:
+            if not isinstance(node, allowed):
+                raise ProgramError("UNSUPPORTED_PROGRAM_SYNTAX")
+            if isinstance(node, ast.Name) and node.id.startswith("_"):
+                raise ProgramError("PRIVATE_NAME_FORBIDDEN")
+            if isinstance(node, ast.Constant) and type(node.value) not in {str, int, float, bool, type(None)}:
+                raise ProgramError("INVALID_PROGRAM_LITERAL")
+            if isinstance(node, ast.Assign) and (len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name)):
+                raise ProgramError("ASSIGNMENT_REQUIRES_LOCAL_NAME")
+            if isinstance(node, ast.For) and (not isinstance(node.target, ast.Name) or node.orelse):
+                raise ProgramError("INVALID_PROGRAM_LOOP")
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id in {"ops", "emit", "len", "range", "sum", "min", "max", "sorted", "json"}:
+                raise ProgramError("RESERVED_NAME")
+            if isinstance(node, ast.Attribute) and (not isinstance(node.value, ast.Name) or node.value.id != "ops"
+                                                     or node.attr not in self._operations):
+                raise ProgramError("UNREGISTERED_OPERATION", "denied")
+            if isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Attribute):
+                    if node.args or any(k.arg is None for k in node.keywords) or len({k.arg for k in node.keywords}) != len(node.keywords):
+                        raise ProgramError("OPERATIONS_REQUIRE_NAMED_ARGUMENTS")
+                elif not isinstance(node.func, ast.Name) or node.func.id not in {"emit", "len", "range", "sum", "min", "max", "sorted", "json"} or node.keywords:
+                    raise ProgramError("UNSUPPORTED_PROGRAM_CALL")
+        return tree
+
+    def _tick(self, state):
+        state["steps"] += 1
+        if state["cancel"] is not None and state["cancel"].is_set():
+            raise ProgramError("PROGRAM_CANCELLED", "denied")
+        if state["steps"] > self.limits.steps or time.monotonic()-state["started"] > self.limits.seconds:
+            raise ProgramError("PROGRAM_EXECUTION_LIMIT")
+
+    def _value(self, value):
+        try:
+            encoded = canonical(value)
+            if len(encoded.encode()) > self.limits.value_bytes:
+                raise ProgramError("PROGRAM_VALUE_LIMIT")
+            return json.loads(encoded)
+        except ProgramError:
+            raise
+        except (TypeError, ValueError, RecursionError, OverflowError):
+            raise ProgramError("NON_JSON_PROGRAM_VALUE") from None
+
+    def _block(self, body, state):
+        for node in body:
+            self._tick(state)
+            if isinstance(node, ast.Assign):
+                state["env"][node.targets[0].id] = self._value(self._expr(node.value, state))
+            elif isinstance(node, ast.Expr):
+                self._expr(node.value, state)
+            elif isinstance(node, ast.If):
+                self._block(node.body if self._expr(node.test, state) else node.orelse, state)
+            elif isinstance(node, ast.For):
+                values = self._expr(node.iter, state)
+                if not isinstance(values, (list, dict, str)) or len(values) > self.limits.items:
+                    raise ProgramError("PROGRAM_ITERATION_LIMIT")
+                for item in values:
+                    self._tick(state)
+                    state["env"][node.target.id] = self._value(item)
+                    self._block(node.body, state)
+
+    def _emit(self, value, state):
+        selected = self._value(value)
+        if len(canonical(state["results"] + [selected]).encode()) > self.limits.output_bytes:
+            raise ProgramError("PROGRAM_OUTPUT_LIMIT")
+        state["results"].append(selected)
+
+    def _expr(self, node, state):
+        self._tick(state)
+        if isinstance(node, ast.Constant):
+            return self._value(node.value)
+        if isinstance(node, ast.Name):
+            if node.id not in state["env"]:
+                raise ProgramError("UNBOUND_PROGRAM_NAME")
+            return state["env"][node.id]
+        if isinstance(node, (ast.List, ast.Tuple)):
+            if len(node.elts) > self.limits.items:
+                raise ProgramError("PROGRAM_ITERATION_LIMIT")
+            return self._value([self._expr(v, state) for v in node.elts])
+        if isinstance(node, ast.Dict):
+            if any(k is None for k in node.keys):
+                raise ProgramError("DICT_EXPANSION_FORBIDDEN")
+            keys = [self._expr(k, state) for k in node.keys]
+            if not all(isinstance(k, str) for k in keys) or len(set(keys)) != len(keys):
+                raise ProgramError("DICT_REQUIRES_UNIQUE_STRING_KEYS")
+            return self._value(dict(zip(keys, [self._expr(v, state) for v in node.values])))
+        if isinstance(node, ast.Subscript):
+            value, key = self._expr(node.value, state), self._expr(node.slice, state)
+            if not isinstance(value, (list, dict, str)) or type(key) not in {int, str}:
+                raise ProgramError("INVALID_PROGRAM_SELECTION")
+            return value[key]
+        if isinstance(node, ast.UnaryOp):
+            value = self._expr(node.operand, state)
+            return not value if isinstance(node.op, ast.Not) else self._value(-value)
+        if isinstance(node, ast.BoolOp):
+            result = None
+            for value in node.values:
+                result = self._expr(value, state)
+                if isinstance(node.op, ast.And) and not result or isinstance(node.op, ast.Or) and result:
+                    break
+            return result
+        if isinstance(node, ast.Compare):
+            left = self._expr(node.left, state)
+            comparisons = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
+                           ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge,
+                           ast.In: lambda a,b: a in b, ast.NotIn: lambda a,b: a not in b}
+            for op, other in zip(node.ops, node.comparators):
+                right = self._expr(other, state)
+                if not comparisons[type(op)](left, right):
+                    return False
+                left = right
+            return True
+        if isinstance(node, ast.BinOp):
+            a, b = self._expr(node.left, state), self._expr(node.right, state)
+            if isinstance(node.op, ast.Mult):
+                sequence, count = (a, b) if isinstance(a, (list, str)) else (b, a)
+                if isinstance(sequence, (list, str)) and type(count) is int:
+                    if count > self.limits.items or len(sequence)*max(0, count) > self.limits.items:
+                        raise ProgramError("PROGRAM_VALUE_LIMIT")
+            if isinstance(node.op, ast.Add) and isinstance(a, (list, str)) and isinstance(b, type(a)):
+                if len(a)+len(b) > self.limits.items:
+                    raise ProgramError("PROGRAM_VALUE_LIMIT")
+            # String interpolation can allocate before a result bound is checked.
+            if isinstance(node.op, ast.Mod) and isinstance(a, str):
+                raise ProgramError("STRING_FORMATTING_FORBIDDEN")
+            fn = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+                  ast.Div: operator.truediv, ast.Mod: operator.mod}[type(node.op)]
+            return self._value(fn(a,b))
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Attribute):
+                return self._call(node.func.attr, {k.arg: self._expr(k.value, state) for k in node.keywords}, state)
+            values = [self._expr(v, state) for v in node.args]
+            name = node.func.id
+            if name == "json":
+                if len(values) != 1:
+                    raise ProgramError("JSON_REQUIRES_ONE_VALUE")
+                return self._value(canonical(values[0]))
+            if name == "emit":
+                if len(values) != 1:
+                    raise ProgramError("EMIT_REQUIRES_ONE_VALUE")
+                self._emit(values[0], state)
+                return None
+            if name == "range":
+                if not 1 <= len(values) <= 2 or any(type(v) is not int for v in values):
+                    raise ProgramError("INVALID_PROGRAM_RANGE")
+                span = range(*values)
+                if len(span) > self.limits.items:
+                    raise ProgramError("PROGRAM_ITERATION_LIMIT")
+                return list(span)
+            return self._value({"len": len, "sum": sum, "min": min, "max": max, "sorted": sorted}[name](*values))
+        raise ProgramError("UNSUPPORTED_PROGRAM_EXPRESSION")
+
+    def _call(self, name, arguments, state):
+        state["calls"] += 1
+        if state["calls"] > self.limits.calls:
+            raise ProgramError("PROGRAM_CALL_LIMIT")
+        op = self._operations[name]
+        self._check_scope()
+        self._check_contract(op)
+        arguments = self._value(arguments)
+        call_id = state["id"] + ":" + str(state["calls"])
+        proposal = {"id": call_id, "name": name, "arguments": arguments}
+        admitted, events = self._mediator.admit_proposals([copy.deepcopy(proposal)])
+        authorization = {"ok": False}
+        if admitted:
+            try:
+                authorization = op.authorize(copy.deepcopy(arguments))
+            except Exception:
+                authorization = {"ok": False, "status": "authorization_unavailable"}
+        allowed = bool(admitted) and isinstance(authorization, dict) and authorization.get("ok") is True
+        host_decision = decision_event({**(authorization if isinstance(authorization, dict) else {}),
+            "ok": allowed, "action_name": name,
+            "status": authorization.get("status", "admitted" if allowed else "preflight_denied")
+                      if isinstance(authorization, dict) else "preflight_denied"}, phase="pre_dispatch")
+        self._check_scope()
+        self._tick(state)
+        receipt = {"call_id": call_id, "operation": name, "arguments_digest": digest(arguments),
+                   "contract_digest": self._contracts[name], "status": "started", "admission": events,
+                   "host_authorized": allowed, "host_admission": host_decision,
+                   "repeatable": op.repeatable}
+        # Share the mediator's stable business identity; changing an explanation
+        # or quantity cannot turn an uncertain write into a different effect.
+        identity = self._mediator._effect_identity(op.contract(), arguments)
+        effect_key = digest([self.scope_digest, name, identity or arguments]) if allowed and not op.read_only else None
+        if len(canonical(receipt).encode()) > self.limits.value_bytes:
+            raise ProgramError("ADMISSION_RECEIPT_LIMIT", "denied")
+        try:
+            self._ledger.start_programmatic_step(state["id"], state["calls"], receipt, effect_key)
+        except Exception:
+            raise ProgramError("STEP_CUSTODY_UNAVAILABLE", "denied") from None
+        denied = ProgramError("OPERATION_ADMISSION_DENIED", "denied") if not allowed else None
+        if allowed:
+            try:
+                # A durable start can wait on SQLite. Recheck immediately before
+                # dispatch so revocation, cancellation or drift during that wait
+                # cannot execute an operation. A skipped callback is definite.
+                self._check_scope()
+                self._check_contract(op)
+                self._tick(state)
+            except ProgramError as exc:
+                denied = exc
+        if denied is not None:
+            receipt["status"] = "denied"
+            try:
+                self._ledger.finish_programmatic_step(state["id"], state["calls"], receipt)
+            except Exception:
+                raise ProgramError("STEP_RECEIPT_UNCONFIRMED", "unknown") from None
+            state["receipts"].append(receipt)
+            raise denied
+        try:
+            result = op.handler(copy.deepcopy(arguments))
+            if not isinstance(result, OperationResult) or result.status not in {"success", "error", "unknown"}:
+                raise ValueError("A host must classify its outcome")
+            value = self._value(result.value)
+            receipt.update(status=result.status, result_digest=digest(value))
+        except Exception:
+            value = None
+            receipt["status"] = "unknown"
+        try:
+            self._ledger.finish_programmatic_step(state["id"], state["calls"], receipt)
+        except Exception:
+            state["receipts"].append({**receipt, "status": "unknown"})
+            raise ProgramError("STEP_RECEIPT_UNCONFIRMED", "unknown") from None
+        state["receipts"].append(receipt)
+        self._mediator.state.record_tool_result(call_id, name, arguments, value, status=receipt["status"])
+        if receipt["status"] != "success":
+            raise ProgramError("OPERATION_DID_NOT_SUCCEED", receipt["status"])
+        self._check_scope()
+        self._tick(state)
+        return value
+
+
+PROGRAMMATIC_TOOLS = [
+    {"name": "etg_search_operations", "description": "Discover registered operations on demand. Names/summary/full detail and bounded pagination; discovery never grants authority.",
+     "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "detail": {"type": "string", "enum": ["names", "summary", "full"]}, "limit": {"type": "integer", "minimum": 1, "maximum": 20}, "offset": {"type": "integer", "minimum": 0}}, "additionalProperties": False}},
+    {"name": "etg_execute_program", "description": "Execute a bounded Python-shaped program using ops.NAME(named=value), JSON values, local assignments, for/if, len/range/sum/min/max/sorted/json and emit(value). No imports, methods, files, network or eval. Every operation needs fresh admission and durable receipts. Reuse an execution_id only to recover its exact historical result; unknown effects are never retried. Host callbacks retain authority and I/O deadlines.",
+     "parameters": {"type": "object", "properties": {"execution_id": {"type": "string"}, "program": {"type": "string"}}, "required": ["execution_id", "program"], "additionalProperties": False}}
+]

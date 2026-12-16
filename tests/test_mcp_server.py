@@ -6,7 +6,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from entigram.injector import inject_entigram_manifest
 from entigram.mcp_server import create_mcp_server, run_mcp_server
 from entigram.usage import MCP_TOOL_DECLARATIONS
 
@@ -22,7 +21,14 @@ ENTITY: User {
 class TestMCPServerContract(unittest.TestCase):
     def setUp(self):
         self.test_dir = tempfile.mkdtemp()
-        inject_entigram_manifest(self.test_dir, ["Entigram Schemas"], "Codex")
+        # Exercise MCP contracts against real workspace files and ledgers;
+        # installing editor lifecycle adapters belongs to the injector suites.
+        metadata = Path(self.test_dir, ".etg")
+        metadata.mkdir()
+        (metadata / "entigram.yaml").write_text(json.dumps({
+            "workspace_schema_version": 1, "schema_paths": ["schema.lds"],
+            "state_ledger": ".etg/state.db", "packages": {"Entigram Schemas": "0.0.1"},
+        }))
         Path(self.test_dir, "schema.lds").write_text(SCHEMA)
         self.server = create_mcp_server(self.test_dir)
 
@@ -99,6 +105,101 @@ class TestMCPServerContract(unittest.TestCase):
                 transport="streamable-http",
                 host="0.0.0.0",
             )
+
+    def test_programmatic_surface_discovers_exact_native_contract_and_filters_results(self):
+        async def scenario():
+            server = create_mcp_server(self.test_dir, surface="programmatic")
+            self.assertEqual({tool.name for tool in await server.list_tools()}, {"etg_search_operations", "etg_execute_program"})
+            search = await server.call_tool("etg_search_operations", {"query": "etg_get_schemas", "detail": "full", "limit": 1})
+            discovery = json.loads(search.content[0].text)
+            self.assertTrue(discovery["ok"], discovery)
+            native = {tool.name: tool for tool in await self.server.list_tools()}
+            self.assertEqual(discovery["operations"][0]["parameters"], native["etg_get_schemas"].input_schema)
+            run = await server.call_tool("etg_execute_program", {"execution_id": "schema-count", "program": 'data = ops.etg_get_schemas()\nemit(len(data["schemas"]))'})
+            report = json.loads(run.content[0].text)
+            self.assertTrue(report["ok"], report)
+            self.assertEqual(report["results"], [1])
+            self.assertEqual(report["receipts"][0]["status"], "success")
+            self.assertNotIn("raw", report["results"])
+            replay = await server.call_tool("etg_execute_program", {"execution_id": "schema-count", "program": 'data = ops.etg_get_schemas()\nemit(len(data["schemas"]))'})
+            self.assertTrue(json.loads(replay.content[0].text)["replayed"])
+        asyncio.run(scenario())
+
+    def test_programmatic_operations_keep_closed_world_write_checks(self):
+        from entigram.governance.warden import Warden
+        from entigram.sqlite_ledger.manager import LedgerManager
+        Warden(self.test_dir).lock_fingerprint()
+        payload = {"source_domain": "CRM", "target_domain": "CRM", "source_concept": "User.name",
+                   "target_concept": "User.name", "rationale": "A local schema identity"}
+        async def scenario():
+            server = create_mcp_server(self.test_dir, surface="programmatic")
+            source = 'result = ops.etg_propose_alignment(payload=json(' + repr(payload) + '))\nemit(result["status"])'
+            run = await server.call_tool("etg_execute_program", {"execution_id": "propose", "program": source})
+            report = json.loads(run.content[0].text)
+            self.assertTrue(report["ok"], report)
+            self.assertEqual(report["results"], ["proposed"])
+            invalid = dict(payload, source_concept="Invented.name")
+            failed = await server.call_tool("etg_execute_program", {"execution_id": "invalid", "program": 'ops.etg_propose_alignment(payload=json(' + repr(invalid) + '))\nemit("must not run")'})
+            report = json.loads(failed.content[0].text)
+            self.assertFalse(report["ok"])
+            self.assertEqual(report["results"], [])
+            ledger = LedgerManager(str(Path(self.test_dir, ".etg", "state.db")))
+            try:
+                self.assertEqual(len(ledger.get_alignments(trusted_only=False)), 1)
+            finally:
+                ledger.close()
+        asyncio.run(scenario())
+
+    def test_programmatic_usage_counts_wire_not_internal_payloads(self):
+        async def scenario():
+            with patch("entigram.usage.record_workspace_usage") as wire, patch("entigram.mcp_service.record_workspace_usage") as inner:
+                server = create_mcp_server(self.test_dir, surface="programmatic")
+                result = await server.call_tool("etg_execute_program", {"execution_id": "wire", "program": 'data = ops.etg_get_schemas()\nemit(1)'})
+                self.assertTrue(json.loads(result.content[0].text)["ok"])
+                inner.assert_not_called()
+                wire.assert_called_once()
+                self.assertEqual(wire.call_args.kwargs["operation"], "etg_execute_program")
+                self.assertEqual(wire.call_args.kwargs["surface"], "mcp")
+        asyncio.run(scenario())
+
+    def test_programmatic_replay_is_denied_after_workspace_contract_changes(self):
+        async def scenario():
+            server = create_mcp_server(self.test_dir, surface="programmatic")
+            args = {"execution_id": "contract-scope", "program": "emit(ops.etg_get_schemas())"}
+            first = await server.call_tool("etg_execute_program", args)
+            self.assertTrue(json.loads(first.content[0].text)["ok"])
+            schema = Path(self.test_dir, "schema.lds")
+            schema.write_text(schema.read_text() + "\nENTITY: Changed {\n  id String PK\n}\n")
+            replay = await server.call_tool("etg_execute_program", args)
+            report = json.loads(replay.content[0].text)
+            self.assertEqual(report["error"]["code"], "AUTHORIZATION_SCOPE_INACTIVE")
+            self.assertEqual(report["results"], [])
+        asyncio.run(scenario())
+
+    def test_programmatic_errors_are_machine_readable(self):
+        async def scenario():
+            server = create_mcp_server(self.test_dir, surface="programmatic")
+            result = await server.call_tool("etg_search_operations", {"limit": 999})
+            error = json.loads(result.content[0].text)
+            self.assertFalse(error["ok"])
+            self.assertEqual(error["error"]["code"], "INVALID_DISCOVERY_REQUEST")
+            result = await server.call_tool("etg_execute_program", {"execution_id": "bad-code", "program": "import os"})
+            error = json.loads(result.content[0].text)
+            self.assertEqual(error["error"]["code"], "UNSUPPORTED_PROGRAM_SYNTAX")
+        asyncio.run(scenario())
+
+    def test_programmatic_pause_keeps_native_denial_and_usage_state(self):
+        async def scenario():
+            with patch("entigram.workspace_lifecycle.is_workspace_paused", return_value=True), \
+                    patch("entigram.usage.record_workspace_usage") as usage:
+                server = create_mcp_server(self.test_dir, surface="programmatic")
+                for name, arguments in (("etg_search_operations", {}),
+                                         ("etg_execute_program", {"execution_id": "paused", "program": "emit(1)"})):
+                    result = await server.call_tool(name, arguments)
+                    self.assertEqual(json.loads(result.content[0].text)["error"]["code"], "WORKSPACE_PAUSED")
+                self.assertEqual(usage.call_count, 2)
+                self.assertTrue(all(call.kwargs["lifecycle_state"] == "paused" for call in usage.call_args_list))
+        asyncio.run(scenario())
 
     def test_streamable_http_uses_stateless_mcp_endpoint(self):
         class FakeServer:

@@ -1,13 +1,21 @@
 import json
 import sys
 import ipaddress
+import asyncio
+import threading
+from pathlib import Path
 from typing import Optional
 
 from entigram.mcp_service import EntigramMCPService
 from entigram.usage import MCP_TOOL_DECLARATIONS
 
 
-def create_mcp_server(target_dir: str = ".", host: Optional[str] = None, port: Optional[int] = None):
+def create_mcp_server(target_dir: str = ".", host: Optional[str] = None, port: Optional[int] = None,
+                      *, surface: str = "native", operation_executor=None):
+    if surface not in {"native", "programmatic"}:
+        raise ValueError("surface must be 'native' or 'programmatic'")
+    if operation_executor is not None and surface != "programmatic":
+        raise ValueError("A supplied operation executor requires the programmatic surface")
     try:
         from mcp.server import MCPServer
         from mcp.types import ToolAnnotations
@@ -169,7 +177,107 @@ def create_mcp_server(target_dir: str = ".", host: Optional[str] = None, port: O
     if registered_tools != declared_tools:
         raise RuntimeError("MCP usage declarations do not match registered tools")
 
-    return mcp
+    if surface == "native":
+        return mcp
+    functions = {name: value for name, value in locals().copy().items() if name in registered_tools}
+    return _programmatic_server(mcp, functions, target_dir, operation_executor)
+
+
+def _programmatic_server(native, functions, target_dir, supplied_executor=None):
+    from mcp.server import MCPServer
+    from mcp.types import ToolAnnotations
+    from entigram.programmatic import Operation, OperationResult, ProgrammaticExecutor
+    from entigram.governance.hydrated_mediator import HydratedPolicyMediator
+    from entigram.mcp_service import internal_program_operation
+    from entigram.usage import payload_character_count, record_workspace_usage
+    from entigram.workspace_lifecycle import is_workspace_paused, paused_error
+
+    server = MCPServer("entigram", title="Entigram governed programmatic operations",
+        instructions="Discover operation contracts with etg_search_operations, then use etg_execute_program. "
+        "Programs use ops.NAME(named=value), for/if, JSON values and emit(value); no imports or arbitrary Python. "
+        "Use json(value) to encode native string-payload arguments. Every operation is independently admitted. "
+        "Execution IDs recover exact historical receipts; uncertainty never grants a retry.")
+    root = Path(target_dir).expanduser().resolve()
+    runtime = supplied_executor
+    init_lock = asyncio.Lock()
+
+    async def executor():
+        nonlocal runtime
+        async with init_lock:
+            if runtime is None:
+                from entigram.broker import EntigramBroker
+                from entigram.governance.warden import Warden
+                tools = await native.list_tools()
+                operations = []
+                for tool in tools:
+                    read_only = tool.annotations.read_only_hint is True
+                    def authorize(arguments, read_only=read_only):
+                        if is_workspace_paused(root):
+                            return {"ok": False}
+                        return {"ok": read_only or Warden(str(root)).verify_integrity(emit_human=False)}
+                    def invoke(arguments, name=tool.name):
+                        with internal_program_operation():
+                            data = json.loads(functions[name](**arguments))
+                        return OperationResult("success" if data.get("ok") is True else "error", data)
+                    operations.append(Operation(tool.name, tool.description or "", tool.input_schema,
+                                                invoke, authorize, read_only=read_only))
+                mediator = HydratedPolicyMediator([], [op.contract() for op in operations])
+                broker = EntigramBroker(str(root))
+                fingerprint = Warden(str(root)).generate_fingerprint()
+                runtime = ProgrammaticExecutor(operations, mediator, broker.ledger,
+                    scope_id=json.dumps({"workspace": str(root), "contract": fingerprint}, sort_keys=True),
+                    scope_is_live=lambda: not is_workspace_paused(root)
+                        and Warden(str(root)).generate_fingerprint() == fingerprint)
+            return runtime
+
+    def wire_usage(name, arguments, response):
+        record_workspace_usage(root, operation=name, surface="mcp",
+                               lifecycle_state="paused" if is_workspace_paused(root) else "active",
+                               input_characters=payload_character_count(arguments),
+                               output_characters=payload_character_count(response))
+        return response
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+    async def etg_search_operations(query: str = "", detail: str = "summary", limit: int = 5, offset: int = 0) -> str:
+        """Find registered operations on demand; request full detail only for selected schemas. Discovery is not authority."""
+        arguments = {"query": query, "detail": detail, "limit": limit, "offset": offset}
+        if is_workspace_paused(root):
+            return wire_usage("etg_search_operations", arguments, json.dumps(paused_error(), sort_keys=True))
+        try:
+            data = (await executor()).discover(query, detail=detail, limit=limit, offset=offset)
+            response = json.dumps(data, sort_keys=True)
+        except Exception as exc:
+            response = _tool_error(getattr(exc, "code", "DISCOVERY_UNAVAILABLE"), "Operation discovery could not be confirmed")
+        return wire_usage("etg_search_operations", arguments, response)
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False))
+    async def etg_execute_program(execution_id: str, program: str) -> str:
+        """Run bounded code over ops.NAME(named=value), for/if and JSON values; emit only selected results.
+
+        No imports, filesystem, network, arbitrary functions or eval. Use json(value) for string-payload operations.
+        Every operation needs fresh admission and a durable receipt. Exact IDs recover historical results;
+        unknown attempts are never retried. Registered host callbacks retain credentials and I/O deadlines.
+        """
+        arguments = {"execution_id": execution_id, "program": program}
+        if is_workspace_paused(root):
+            return wire_usage("etg_execute_program", arguments, json.dumps(paused_error(), sort_keys=True))
+        cancel = threading.Event()
+        try:
+            engine = await executor()
+            data = await asyncio.to_thread(engine.execute, execution_id, program, cancel=cancel)
+            if isinstance(data.get("error"), str):
+                code = data["error"]
+                data["error"] = {"code": code, "message": "Program execution was not confirmed",
+                                 "details": code}
+            response = json.dumps(data, sort_keys=True)
+        except asyncio.CancelledError:
+            cancel.set()
+            raise
+        except Exception:
+            response = _tool_error("PROGRAM_EXECUTION_UNAVAILABLE", "Execution could not be confirmed; inspect receipts before retrying")
+        return wire_usage("etg_execute_program", arguments, response)
+
+    return server
 
 
 def _tool_error(code: str, detail: str) -> str:
@@ -194,6 +302,7 @@ def run_mcp_server(
     port: int = 8080,
     streamable_http_path: str = "/mcp",
     allow_remote_streamable_http: bool = False,
+    surface: str = "native",
 ):
     if transport not in {"stdio", "sse", "streamable-http"}:
         raise ValueError("transport must be 'stdio', 'sse', or 'streamable-http'")
@@ -218,7 +327,7 @@ def run_mcp_server(
         )
 
     try:
-        server = create_mcp_server(target_dir)
+        server = create_mcp_server(target_dir, surface=surface)
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(1) from exc

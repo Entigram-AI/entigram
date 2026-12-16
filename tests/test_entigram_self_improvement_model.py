@@ -132,6 +132,8 @@ class TestEntigramSelfImprovementModel(unittest.TestCase):
                 "python -m unittest tests.test_agent_orchestration passed",
                 "python -m unittest tests.test_workspace_lifecycle passed",
                 "python -m unittest tests.test_model_coverage passed",
+                "python -m unittest tests.test_programmatic tests.test_mcp_server passed",
+                "python -m unittest tests.test_programmatic_benchmark passed",
             ]
         )
 

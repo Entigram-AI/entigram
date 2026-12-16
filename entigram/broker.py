@@ -711,6 +711,7 @@ class EntigramBroker:
             "pending_conflicts": self.ledger.get_pending_conflicts(),
             "resolutions": self.ledger.get_all_resolutions(),
             "action_decisions": self.ledger.get_action_decisions(limit=500),
+            "programmatic_executions": self.ledger.get_programmatic_runs(limit=500),
             "trust_registry_events": self.ledger.get_trust_registry_events(limit=500),
         }
         canonical_payload = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")

@@ -5,11 +5,11 @@ agent_governance:
 cli_engine: Antigravity
 integrity_fingerprint:
   ontology_checksum: da8d24642b423541d38cd817337ba50db5edb9d3726115152d5c606e0a4e0e8e
-  schema_checksum: cf78335eb5ee219b0a47809adc5c194db318a42fc4db131e6aa7a2bcf4239ae1
+  schema_checksum: 6639b89849bc4a252e5e787555674bdd0632b7165e03c6e52e1142bf5bff2aaa
   schema_path_checksums:
-    schema.lds: cf78335eb5ee219b0a47809adc5c194db318a42fc4db131e6aa7a2bcf4239ae1
+    schema.lds: 6639b89849bc4a252e5e787555674bdd0632b7165e03c6e52e1142bf5bff2aaa
   trust_registry_checksum: 27bd107e225be8ad20c1d115f788646bfd0c2c5909f1ca443748d13ea37436b7
-last_locked: '2026-12-14 11:04:56'
+last_locked: '2026-12-15 21:44:09'
 last_updated: '2026-09-07 11:11:22'
 packages:
   Entigram Schemas: 0.0.1
