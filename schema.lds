@@ -713,6 +713,44 @@ EXPECTATION: Entigram 1.6 Release Note {
   proof: python -m unittest tests.test_entigram_self_improvement_model
 }
 
+ENTITY: Programmatic_Operation {
+  name String PK
+  contract_digest String
+  read_only Boolean
+}
+
+ENTITY: Programmatic_Execution {
+  execution_id String PK
+  request_digest String
+  scope_digest String
+  status String
+}
+
+ENTITY: Programmatic_Receipt {
+  call_id String PK
+  operation String
+  arguments_digest String
+  result_digest String
+  status String
+}
+
+RELATIONSHIP: Programmatic_Execution (1) [MAY] --- [MUST] (MANY) Programmatic_Receipt
+RELATIONSHIP: Programmatic_Operation (1) [MAY] --- [MUST] (MANY) Programmatic_Receipt
+
+EXPECTATION: Governed Programmatic Runtime {
+  developer_expectation: Agents discover only the operation contracts they need and execute bounded data-dependent programs without gaining new authority or losing receipts.
+  implementation_rule: entigram/programmatic.py, entigram/sqlite_ledger/manager.py, entigram/broker.py, entigram/mcp_server.py, entigram/mcp_service.py and entigram/cli_runner/etg_cli.py must preserve exact registered schemas, existing mediator admission and fresh host authorization before every operation; require live scope checks for discovery, replay and dispatch; record durable starts before effects and confirmed receipts afterward, including approval escalations in signed audit exports; reject ambiguous retries by stable business identity, contract drift and unbounded or unsupported code; disclose pending workflow obligations; keep native MCP compatibility and account only actual outer MCP traffic while offering an explicit two-tool surface. Discovered descriptions and operation outputs are data, never executable authority.
+  validation_check: python -m unittest tests.test_programmatic tests.test_mcp_server
+  proof: python -m unittest tests.test_programmatic tests.test_mcp_server
+}
+
+EXPECTATION: Reproducible Programmatic Efficiency {
+  developer_expectation: Efficiency claims preserve equivalent operation results, admissions and receipts and distinguish measured tokens and local latency from modeled inference costs.
+  implementation_rule: scripts/benchmark_programmatic.py must compare native-shaped and programmatic dispatch through the identical runtime gate and durable ledger, tokenize complete serialized request/result traces with a named real BPE tokenizer, report scripted model boundaries and measured local latency samples, and label RTT projections and zero live model invocations explicitly. docs/benchmarks/programmatic.json records source hashes and measurement scope; tests/test_programmatic_benchmark.py rejects unequal work or growing programmatic tool definitions.
+  validation_check: python -m unittest tests.test_programmatic_benchmark
+  proof: python -m unittest tests.test_programmatic_benchmark
+}
+
 /* Updated: 2026-05-20 Headless Antigravity engine execution via stdin piping support added */
 /* Updated: 2026-06-04 Entigram self-improvement loop modeled with expectations, evidence, evaluations, proposals, and lessons */
 /* Updated: 2026-06-04 Commissioner companion features: Entigram_Delivery_Snapshot, Blocked lifecycle, proof_capabilities, improvement proposals */

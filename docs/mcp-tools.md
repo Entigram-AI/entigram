@@ -9,6 +9,35 @@ authoritative schema paths from `.etg/entigram.yaml`, writes governed proposals
 to `.etg/state.db`, and returns machine-readable envelopes that agents can
 branch on.
 
+## Optional programmatic surface
+
+Native's eight tools remain the default. Start the fixed two-tool profile with:
+
+```sh
+etg serve --tool-surface programmatic
+```
+
+`etg_search_operations(query="schemas", detail="full", limit=1, offset=0)`
+returns selected operation contracts, mediator readiness (not authorization), catalog digest and a pagination
+cursor. Discovery never grants authority. `etg_execute_program(execution_id,
+program)` runs bounded Python-shaped code over those operations, returning
+selected results, durable receipts, status and pending workflow obligations:
+
+```python
+data = ops.etg_get_schemas()
+emit(len(data["schemas"]))
+```
+
+Every inner operation retains schema checks, mediator admission and fresh host
+authorization. Execution IDs bind exact historical requests and never resume
+uncertain effects. SDK adapters must supply live scope checks and authorizers;
+credentials stay in host callbacks. See [governed programmatic operations](programmatic-execution.md)
+for the language, limits, receipt contract and reproducible benchmark.
+
+The classifications and examples below describe the native operations. Both
+profiles support the MCP transports; the programmatic profile is unavailable
+through legacy GraphQL.
+
 ## Deployment transports
 
 `stdio` is the default and is the recommended developer-workstation transport.

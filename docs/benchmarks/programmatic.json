@@ -1,0 +1,223 @@
+{
+  "cases": [
+    {
+      "batches": 8,
+      "catalog_size": 8,
+      "modes": {
+        "native": {
+          "admissions": 8,
+          "answer": 112,
+          "initial_tool_tokens": 532,
+          "input_tokens": 194504,
+          "local_latency_ms": {
+            "median": 3794.835,
+            "p95": 9388.82,
+            "samples": [
+              2990.188,
+              3186.108,
+              3794.835,
+              9388.82,
+              6043.788,
+              4843.426,
+              971.398
+            ]
+          },
+          "model_boundaries": 9,
+          "operations": 8,
+          "output_tokens": 102,
+          "projected_latency_ms": {
+            "1000": 12794.835,
+            "20": 3974.835,
+            "200": 5594.835
+          },
+          "receipts": 8,
+          "tool_result_tokens": 41947
+        },
+        "programmatic": {
+          "admissions": 8,
+          "answer": 112,
+          "initial_tool_tokens": 252,
+          "input_tokens": 3889,
+          "local_latency_ms": {
+            "median": 1618.05,
+            "p95": 4966.576,
+            "samples": [
+              1297.91,
+              1618.05,
+              4966.576,
+              2382.225,
+              1413.489,
+              2385.308,
+              513.355
+            ]
+          },
+          "model_boundaries": 3,
+          "operations": 8,
+          "output_tokens": 98,
+          "projected_latency_ms": {
+            "1000": 4618.05,
+            "20": 1678.05,
+            "200": 2218.05
+          },
+          "receipts": 8,
+          "tool_result_tokens": 2739
+        }
+      },
+      "rows_per_batch": 40,
+      "trace_token_reduction_percent": 97.95
+    },
+    {
+      "batches": 8,
+      "catalog_size": 128,
+      "modes": {
+        "native": {
+          "admissions": 8,
+          "answer": 112,
+          "initial_tool_tokens": 8572,
+          "input_tokens": 266864,
+          "local_latency_ms": {
+            "median": 742.694,
+            "p95": 1101.285,
+            "samples": [
+              1101.285,
+              572.058,
+              633.466,
+              1042.606,
+              1059.228,
+              373.787,
+              742.694
+            ]
+          },
+          "model_boundaries": 9,
+          "operations": 8,
+          "output_tokens": 102,
+          "projected_latency_ms": {
+            "1000": 9742.694,
+            "20": 922.694,
+            "200": 2542.694
+          },
+          "receipts": 8,
+          "tool_result_tokens": 41947
+        },
+        "programmatic": {
+          "admissions": 8,
+          "answer": 112,
+          "initial_tool_tokens": 252,
+          "input_tokens": 3891,
+          "local_latency_ms": {
+            "median": 405.867,
+            "p95": 1131.393,
+            "samples": [
+              1131.393,
+              405.867,
+              415.902,
+              681.758,
+              250.794,
+              200.918,
+              394.102
+            ]
+          },
+          "model_boundaries": 3,
+          "operations": 8,
+          "output_tokens": 98,
+          "projected_latency_ms": {
+            "1000": 3405.867,
+            "20": 465.867,
+            "200": 1005.867
+          },
+          "receipts": 8,
+          "tool_result_tokens": 2740
+        }
+      },
+      "rows_per_batch": 40,
+      "trace_token_reduction_percent": 98.51
+    },
+    {
+      "batches": 8,
+      "catalog_size": 1024,
+      "modes": {
+        "native": {
+          "admissions": 8,
+          "answer": 112,
+          "initial_tool_tokens": 68627,
+          "input_tokens": 807359,
+          "local_latency_ms": {
+            "median": 748.981,
+            "p95": 1609.511,
+            "samples": [
+              598.016,
+              748.981,
+              1609.511,
+              1282.4,
+              665.667,
+              1323.897,
+              618.856
+            ]
+          },
+          "model_boundaries": 9,
+          "operations": 8,
+          "output_tokens": 102,
+          "projected_latency_ms": {
+            "1000": 9748.981,
+            "20": 928.981,
+            "200": 2548.981
+          },
+          "receipts": 8,
+          "tool_result_tokens": 41947
+        },
+        "programmatic": {
+          "admissions": 8,
+          "answer": 112,
+          "initial_tool_tokens": 252,
+          "input_tokens": 3883,
+          "local_latency_ms": {
+            "median": 334.869,
+            "p95": 1027.022,
+            "samples": [
+              334.869,
+              391.399,
+              281.822,
+              202.757,
+              567.916,
+              1027.022,
+              274.072
+            ]
+          },
+          "model_boundaries": 3,
+          "operations": 8,
+          "output_tokens": 98,
+          "projected_latency_ms": {
+            "1000": 3334.869,
+            "20": 394.869,
+            "200": 934.869
+          },
+          "receipts": 8,
+          "tool_result_tokens": 2736
+        }
+      },
+      "rows_per_batch": 40,
+      "trace_token_reduction_percent": 99.51
+    }
+  ],
+  "method": {
+    "hardware": "arm64",
+    "latency": "Measured steady-state SDK dispatch, admission, durable SQLite receipts, filtering and client JSON serialization. BPE counting and setup excluded.",
+    "live_model_calls": 0,
+    "model": "deterministic scripted oracle; model_boundaries are counted driver requests, not live provider invocations",
+    "platform": "Darwin",
+    "projection": "projected_latency_ms adds assumed per-model-boundary RTT to measured median; not observed inference latency",
+    "python": "3.14.11",
+    "scope": "Both modes use identical operation schemas, callbacks, live authorizers and durable journal APIs. No external effects, network transport or model-quality evaluation.",
+    "token_scope": "Actual BPE over serialized JSON tools/messages/calls, cumulative full-conversation requests; no caching or provider framing discount.",
+    "tokenizer": "cl100k_base",
+    "tokenizer_version": "0.14.0",
+    "trials": 7
+  },
+  "schema_version": 1,
+  "source_sha256": {
+    "entigram/mcp_server.py": "6b1bda2459adb437a2d82f47681c5fc82321acd24cf2390df5d2f8020dc21c05",
+    "entigram/programmatic.py": "8792aa292ae1b976e2ccf94551a78c502e90e2e0b906090b00b1b71f2396c802",
+    "entigram/sqlite_ledger/manager.py": "a16fb50d72b5db4286c176a3fd609f576b8110a1e1a57e74963e42449919e5a6",
+    "scripts/benchmark_programmatic.py": "c04e0e7f043013be23b0a41bbf5e460bed876906a230ad6816ae1ea218220fb3"
+  }
+}

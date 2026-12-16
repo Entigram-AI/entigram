@@ -1,6 +1,8 @@
 import json
 import re
 from functools import wraps
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
@@ -12,6 +14,19 @@ from entigram.workspace_contract import configured_schema_paths
 from entigram.workspace_lifecycle import is_workspace_paused, paused_error
 
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,127}$")
+_INTERNAL_PROGRAM_OPERATION = ContextVar("entigram_internal_program_operation", default=False)
+
+
+@contextmanager
+def internal_program_operation():
+    """Inner results remain in the runtime; they are not model-facing MCP traffic."""
+    token = _INTERNAL_PROGRAM_OPERATION.set(True)
+    try:
+        yield
+    finally:
+        _INTERNAL_PROGRAM_OPERATION.reset(token)
+
+
 _CONCEPT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$")
 _ERROR_LABELS = {
     "alignment": "Invalid Schema Alignment",
@@ -44,15 +59,16 @@ def _track_mcp_usage(operation: str):
                 error_code = _response_error_code(result)
                 if error_code:
                     metadata["error_code"] = error_code
-                record_workspace_usage(
-                    self.target_dir,
-                    operation=operation,
-                    surface="mcp",
-                    input_characters=input_characters,
-                    output_characters=payload_character_count(result),
-                    lifecycle_state=state,
-                    metadata=metadata,
-                )
+                if not _INTERNAL_PROGRAM_OPERATION.get():
+                    record_workspace_usage(
+                        self.target_dir,
+                        operation=operation,
+                        surface="mcp",
+                        input_characters=input_characters,
+                        output_characters=payload_character_count(result),
+                        lifecycle_state=state,
+                        metadata=metadata,
+                    )
 
         return wrapped
 

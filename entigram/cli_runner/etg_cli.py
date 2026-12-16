@@ -1557,6 +1557,8 @@ def _main():
 
     # serve command
     serve_parser = subparsers.add_parser("serve", help="Launch the Entigram MCP server")
+    serve_parser.add_argument("--tool-surface", choices=["native", "programmatic"], default="native",
+                              help="Native compatibility tools or two-tool on-demand discovery and governed execution")
     serve_parser.add_argument("--dir", default=".", help="Target directory")
     serve_parser.add_argument(
         "--transport",
@@ -3826,6 +3828,8 @@ def _main():
             target_dir = str(root) if root else os.getcwd()
 
         if args.legacy_graphql or args.transport == "graphql":
+            if args.tool_surface != "native":
+                parser.error("--tool-surface programmatic requires an MCP transport")
             from entigram.governance.warden import Warden
             if not Warden(target_dir).verify_integrity():
                 sys.exit(1)
@@ -3847,6 +3851,7 @@ def _main():
                 port=args.port,
                 streamable_http_path=args.mcp_path,
                 allow_remote_streamable_http=args.allow_remote_streamable_http,
+                surface=args.tool_surface,
             )
 
     elif args.command == "panel-bridge":

@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 import uuid
 import hashlib
@@ -116,6 +117,22 @@ class LedgerManager:
         
         conn = self._get_connection()
         with conn:
+            conn.execute('''CREATE TABLE IF NOT EXISTS programmatic_runs (
+                execution_id TEXT PRIMARY KEY, request_digest TEXT NOT NULL,
+                scope_digest TEXT NOT NULL, catalog_digest TEXT NOT NULL,
+                phase TEXT NOT NULL, report_json TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )''')
+            conn.execute('''CREATE TABLE IF NOT EXISTS programmatic_steps (
+                execution_id TEXT NOT NULL REFERENCES programmatic_runs(execution_id),
+                sequence INTEGER NOT NULL, receipt_json TEXT NOT NULL,
+                phase TEXT NOT NULL, PRIMARY KEY(execution_id, sequence)
+            )''')
+            conn.execute('''CREATE TABLE IF NOT EXISTS programmatic_effects (
+                effect_key TEXT PRIMARY KEY, execution_id TEXT NOT NULL,
+                sequence INTEGER NOT NULL,
+                FOREIGN KEY(execution_id, sequence) REFERENCES programmatic_steps(execution_id, sequence)
+            )''')
             # Table for settled decisions (Immutable Append-only)
             conn.execute('''
                 CREATE TABLE IF NOT EXISTS human_resolutions (
@@ -537,6 +554,103 @@ class LedgerManager:
         for name, ddl in columns.items():
             if name not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+
+    def claim_programmatic_run(self, execution_id, request_digest, scope_digest, catalog_digest):
+        """Atomically reserve an exact program. Existing claims never authorize retries."""
+        if self.read_only:
+            raise ValueError("Program execution requires a writable ledger")
+        if not isinstance(execution_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}", execution_id):
+            raise ValueError("Invalid program execution ID")
+        for digest in (request_digest, scope_digest, catalog_digest):
+            if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+                raise ValueError("Invalid program binding digest")
+        conn = self._get_connection()
+        try:
+            with conn:
+                inserted = conn.execute(
+                    "INSERT OR IGNORE INTO programmatic_runs VALUES (?, ?, ?, ?, 'started', NULL, CURRENT_TIMESTAMP)",
+                    (execution_id, request_digest, scope_digest, catalog_digest)).rowcount == 1
+                row = conn.execute("SELECT request_digest, scope_digest, catalog_digest, phase, report_json FROM programmatic_runs WHERE execution_id=?", (execution_id,)).fetchone()
+                if tuple(row[:3]) != (request_digest, scope_digest, catalog_digest):
+                    raise ValueError("Execution ID already binds a different program, scope or catalog")
+                return {"created": inserted, "phase": row[3], "report": json.loads(row[4]) if row[4] else None}
+        finally:
+            if conn is not self._memory_conn:
+                conn.close()
+
+    def start_programmatic_step(self, execution_id, sequence, receipt, effect_key=None):
+        """Commit admission and a started receipt before calling a host operation."""
+        conn = self._get_connection()
+        try:
+            with conn:
+                row = conn.execute("SELECT phase FROM programmatic_runs WHERE execution_id=?", (execution_id,)).fetchone()
+                if row is None or row[0] != "started":
+                    raise ValueError("Program is not open for execution")
+                conn.execute("INSERT INTO programmatic_steps VALUES (?, ?, ?, 'started')",
+                             (execution_id, sequence, json.dumps(receipt, sort_keys=True, allow_nan=False)))
+                if effect_key is not None:
+                    conn.execute("INSERT INTO programmatic_effects VALUES (?, ?, ?)", (effect_key, execution_id, sequence))
+        finally:
+            if conn is not self._memory_conn:
+                conn.close()
+
+    def finish_programmatic_step(self, execution_id, sequence, receipt):
+        conn = self._get_connection()
+        try:
+            with conn:
+                phase = receipt["status"]
+                if phase not in {"success", "error", "unknown", "denied"}:
+                    raise ValueError("Invalid operation receipt status")
+                changed = conn.execute("UPDATE programmatic_steps SET phase=?, receipt_json=? WHERE execution_id=? AND sequence=? AND phase='started'",
+                    (phase, json.dumps(receipt, sort_keys=True, allow_nan=False), execution_id, sequence)).rowcount
+                if changed != 1:
+                    raise ValueError("Operation receipt was not started or already finalized")
+                # A definite refusal permits a later independently authorized attempt.
+                # Explicitly repeatable success releases custody; uncertainty
+                # always retains it, including for repeatable operations.
+                if phase in {"error", "denied"} or phase == "success" and receipt.get("repeatable") is True:
+                    conn.execute("DELETE FROM programmatic_effects WHERE execution_id=? AND sequence=?", (execution_id, sequence))
+        finally:
+            if conn is not self._memory_conn:
+                conn.close()
+
+    def finish_programmatic_run(self, execution_id, report):
+        conn = self._get_connection()
+        try:
+            with conn:
+                if report.get("status") not in {"success", "error", "unknown", "denied"}:
+                    raise ValueError("Invalid program receipt status")
+                changed = conn.execute("UPDATE programmatic_runs SET phase=?, report_json=? WHERE execution_id=? AND phase='started'",
+                    (report["status"], json.dumps(report, sort_keys=True, allow_nan=False), execution_id)).rowcount
+                if changed != 1:
+                    raise ValueError("Program was not started or already finalized")
+        finally:
+            if conn is not self._memory_conn:
+                conn.close()
+
+    def get_programmatic_receipts(self, execution_id):
+        conn = self._get_connection()
+        try:
+            return [json.loads(row[0]) for row in conn.execute(
+                "SELECT receipt_json FROM programmatic_steps WHERE execution_id=? ORDER BY sequence", (execution_id,)).fetchall()]
+        finally:
+            if conn is not self._memory_conn:
+                conn.close()
+
+    def get_programmatic_runs(self, limit=500):
+        """Audit metadata only: selected result bodies stay in local reports."""
+        conn = self._get_connection()
+        try:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='programmatic_runs'").fetchone():
+                return []
+            rows = conn.execute("SELECT execution_id, request_digest, scope_digest, catalog_digest, phase, report_json, created_at FROM programmatic_runs ORDER BY created_at DESC, execution_id LIMIT ?", (max(1, min(int(limit), 5000)),)).fetchall()
+            return [{"execution_id": row[0], "request_digest": row[1], "scope_digest": row[2],
+                     "catalog_digest": row[3], "status": row[4],
+                     "report_digest": hashlib.sha256(row[5].encode()).hexdigest() if row[5] else None,
+                     "created_at": row[6], "receipts": self.get_programmatic_receipts(row[0])} for row in rows]
+        finally:
+            if conn is not self._memory_conn:
+                conn.close()
 
     def record_usage_event(
         self,
