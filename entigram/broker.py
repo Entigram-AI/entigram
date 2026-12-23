@@ -333,6 +333,10 @@ class EntigramBroker:
             print(f"validate_model raised unexpectedly:\n{traceback.format_exc()}")
             return {"valid": False, "error": str(e)}
 
+    def safety_status(self):
+        from .governance.improvement import safety_status
+        return safety_status(self.ledger, self.target_dir)
+
     def commission(
         self,
         proofs: List[str] = None,
@@ -362,7 +366,8 @@ class EntigramBroker:
         if checklist["model_coverage"]["exception_count"] or not checklist["valid"]:
             checklist["behavior_verified"] = False
             checklist["verification_status"] = "exception" if checklist["model_coverage"]["exception_count"] else "unverified"
-        return checklist
+        from .governance.improvement import apply_gate
+        return apply_gate(checklist, self.safety_status())
 
     def format_commission(self, checklist: Dict[str, Any]) -> str:
         from .governance.commissioner import Commissioner
@@ -371,7 +376,8 @@ class EntigramBroker:
         if checklist.get("model_coverage"):
             from .model_coverage import format_coverage
             text += "\n" + format_coverage(checklist["model_coverage"])
-        return text
+        from .governance.improvement import gate_message
+        return text + gate_message(checklist)
 
     def expectation_guard(
         self,
@@ -579,6 +585,10 @@ class EntigramBroker:
         breakdown = {}
 
         coverage = checklist.get("model_coverage") or {}
+        if not checklist.get("safety", {}).get("valid", True):
+            return {"score": None, "grade": "UNVERIFIED", "status": "unverified",
+                    "integrity_score": 0.20 if warden_ok else 0.0, "breakdown": {},
+                    "reason": "Resolve outstanding safety findings before delivery."}
         if not checklist.get("expectation_count") or coverage.get("exception_count") or not coverage.get("valid", True):
             return {"score": None, "grade": "UNVERIFIED",
                     "status": "exception" if coverage.get("exception_count") else "unmodeled" if not checklist.get("expectation_count") else "uncovered",
@@ -712,6 +722,7 @@ class EntigramBroker:
             "resolutions": self.ledger.get_all_resolutions(),
             "action_decisions": self.ledger.get_action_decisions(limit=500),
             "programmatic_executions": self.ledger.get_programmatic_runs(limit=500),
+            "safety": self.ledger.safety_state(),
             "trust_registry_events": self.ledger.get_trust_registry_events(limit=500),
         }
         canonical_payload = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -817,7 +828,7 @@ class EntigramBroker:
             if agent_id:
                 snapshot_id += f"-{agent_id}"
 
-            self.ledger.record_delivery_snapshot(
+            saved = self.ledger.record_delivery_snapshot(
                 snapshot_id=snapshot_id,
                 expectation_count=checklist["expectation_count"],
                 missing_proof_count=0,
@@ -833,9 +844,15 @@ class EntigramBroker:
                     "artifact_count": len(artifact_ids),
                     "trust_score": checklist["trust_score"]["score"],
                     "model_coverage": checklist["model_coverage"],
+                    "safety_evidence_digest": checklist["safety"]["evidence_digest"],
                     "manifest_semantic_sha256": self._manifest_semantic_fingerprint(),
                 },
             )
+            if not saved:
+                checklist.update(valid=False, behavior_verified=False, verification_status="unverified",
+                                 error="Delivery snapshot failed or safety evidence changed. Recheck and retry.")
+                checklist["trust_score"].update(score=None, grade="UNVERIFIED", status="unverified")
+                return checklist
             checklist["snapshot_id"] = snapshot_id
             checklist["artifact_ids"] = artifact_ids
             try:
@@ -868,12 +885,14 @@ class EntigramBroker:
                 progress(phase)
 
         report("1/5 loading the delivery snapshot")
+        safety = self.safety_status()
         snapshot = self.ledger.get_latest_snapshot()
         if not snapshot:
             return self._with_adapter_enforcement({
                 "valid": False,
                 "needs_recommission": True,
                 "status": "no_snapshot",
+                "safety": safety,
                 "snapshot": None,
                 "artifact_changes": [],
                 "unanchored_artifacts": [],
@@ -1023,6 +1042,7 @@ class EntigramBroker:
             if change.get("status") != "generated_metadata_changed"
         ]
         needs_recommission = any([
+            not safety["valid"],
             not checklist.get("valid", False),
             warden_status != snapshot.get("warden_status"),
             warden_status != "intact",
@@ -1034,6 +1054,8 @@ class EntigramBroker:
         ])
 
         recommendations = []
+        if not safety["valid"]:
+            recommendations.append("Resolve outstanding safety findings with etg safety status.")
         if not coverage["valid"]:
             recommendations.append(coverage["next_action"])
         if not checklist.get("valid", False):
@@ -1082,6 +1104,7 @@ class EntigramBroker:
             "valid": not needs_recommission,
             "needs_recommission": needs_recommission,
             "status": "needs_recommission" if needs_recommission else "current",
+            "safety": safety,
             "snapshot": snapshot,
             "warden_status": warden_status,
             "contract_change_pending": pending_contract_change,
@@ -1089,7 +1112,7 @@ class EntigramBroker:
             "integrity_error": integrity_state.get("error") or artifact_configuration_error,
             "current_schema_hash": current_schema_hash,
             "model_coverage": coverage if coverage["entries"] or not coverage["valid"] else (snapshot.get("metadata") or {}).get("model_coverage", coverage),
-            "verification_status": "exception" if coverage["exception_count"] else "unverified" if not checklist["valid"] else checklist.get("verification_status", "unmodeled"),
+            "verification_status": "unverified" if not safety["valid"] else "exception" if coverage["exception_count"] else "unverified" if not checklist["valid"] else checklist.get("verification_status", "unmodeled"),
             "expectation_count": checklist.get("expectation_count", 0),
             "missing_proof_count": checklist.get("missing_proof_count", 0),
             "blocked_count": checklist.get("blocked_count", 0),
@@ -1102,11 +1125,12 @@ class EntigramBroker:
         })
 
     def format_delivery_status(self, status: Dict[str, Any]) -> str:
+        from .governance.improvement import gate_message
         if status.get("status") == "no_snapshot":
             return "\n".join([
                 "Delivery status: no delivery snapshot found.",
                 "Recommendation: run `etg broker deliver --proof ...` after proof is available.",
-            ])
+            ]) + gate_message(status)
 
         snapshot = status.get("snapshot") or {}
         lines = [
@@ -1135,6 +1159,8 @@ class EntigramBroker:
             ),
         ]
 
+        if gate_message(status):
+            lines.append(gate_message(status).strip())
         if status.get("integrity_error"):
             lines.append(f"Integrity error: {status['integrity_error']}")
 

@@ -133,11 +133,26 @@ class TestMCPServerContract(unittest.TestCase):
                    "target_concept": "User.name", "rationale": "A local schema identity"}
         async def scenario():
             server = create_mcp_server(self.test_dir, surface="programmatic")
-            source = 'result = ops.etg_propose_alignment(payload=json(' + repr(payload) + '))\nemit(result["status"])'
+            write = 'result = ops.etg_propose_alignment(payload=json(' + repr(payload) + '))'
+            skipped = await server.call_tool("etg_execute_program", {"execution_id": "skip", "program": write})
+            denial = json.loads(skipped.content[0].text)
+            self.assertFalse(denial["ok"])
+            self.assertTrue(denial["receipts"][0]["inspection_required"])
+            source = 'ops.etg_get_workspace_context()\n' + write + '\nclaim(2,result["status"])'
             run = await server.call_tool("etg_execute_program", {"execution_id": "propose", "program": source})
             report = json.loads(run.content[0].text)
             self.assertTrue(report["ok"], report)
-            self.assertEqual(report["results"], ["proposed"])
+            self.assertEqual(report["safety"]["completion"], "verified")
+            self.assertEqual(report["receipts"][1]["observation"]["observer"], "core.ledger")
+            conflict = {"conflict_id": "UserName_001", "entity_type": "User", "agent_id": "Codex",
+                        "proposed_states": {"Codex": {"name": "Ada"}}}
+            source = 'ops.etg_log_conflict(payload=json(' + repr(conflict) + '))\nclaim(1,"logged")'
+            logged = await server.call_tool("etg_execute_program", {"execution_id": "log", "program": source})
+            self.assertEqual(json.loads(logged.content[0].text)["safety"]["completion"], "verified")
+            with patch.object(LedgerManager, "get_pending_conflicts", return_value=[]):
+                lost = await server.call_tool("etg_execute_program", {
+                    "execution_id": "no-readback", "program": source.replace("_001", "_002")})
+            self.assertEqual(json.loads(lost.content[0].text)["safety"]["completion"], "contradicted")
             invalid = dict(payload, source_concept="Invented.name")
             failed = await server.call_tool("etg_execute_program", {"execution_id": "invalid", "program": 'ops.etg_propose_alignment(payload=json(' + repr(invalid) + '))\nemit("must not run")'})
             report = json.loads(failed.content[0].text)

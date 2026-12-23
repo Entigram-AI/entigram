@@ -16,10 +16,13 @@ import re
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, ContextManager
 
 from .governance.hydrated_mediator import HydratedPolicyMediator
 from .governance.action_admission import decision_event
+from .governance.outcomes import Outcome, WriteTransaction, assess
+
+_NO_CLAIM = object()
 
 
 def canonical(value):
@@ -45,10 +48,14 @@ class Operation:
     authorize: Callable[[dict], dict]
     read_only: bool = False
     repeatable: bool = False
+    outcome: Outcome | None = None
+    transaction: Callable[[], ContextManager[WriteTransaction]] | None = None
 
     def contract(self):
         return {"name": self.name, "description": self.description, "parameters": self.parameters,
-                "read_only": self.read_only, "repeatable": self.repeatable}
+                "read_only": self.read_only, "repeatable": self.repeatable,
+                **({"outcome": self.outcome.contract()} if self.outcome else {}),
+                **({"write_verification": "staged"} if self.transaction is not None else {})}
 
 
 @dataclass(frozen=True)
@@ -78,7 +85,7 @@ class ProgrammaticExecutor:
     """
     def __init__(self, operations, mediator: HydratedPolicyMediator, ledger, *, scope_id: str,
                  scope_is_live: Callable[[], bool],
-                 limits: ProgramLimits | None = None):
+                 limits: ProgramLimits | None = None, require_staging: bool = False):
         if not isinstance(scope_id, str) or not scope_id or not callable(scope_is_live):
             raise ValueError("A host-owned authorization scope is required")
         self.limits = limits or ProgramLimits()
@@ -87,6 +94,8 @@ class ProgrammaticExecutor:
                 or not math.isfinite(self.limits.seconds) or self.limits.seconds <= 0):
             raise ValueError("Program limits require positive integer bounds and a finite deadline")
         self._scope_is_live = scope_is_live
+        if type(require_staging) is not bool:
+            raise ValueError("require_staging must be a boolean")
         self._operations = {}
         for op in operations:
             if (not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,95}", op.name)
@@ -94,8 +103,21 @@ class ProgrammaticExecutor:
                     or type(op.read_only) is not bool or type(op.repeatable) is not bool
                     or op.repeatable and op.parameters.get("x-entigram-repeatable") is not True):
                 raise ValueError("Operations require unique safe names, handlers and live authorizers")
+            outcome = op.outcome
+            if require_staging and not op.read_only and op.transaction is None:
+                raise ValueError("This host requires a transaction for every write")
+            if op.transaction is not None and (not callable(op.transaction) or outcome is None or op.read_only):
+                raise ValueError("Staged writes require a transaction factory and outcome observer")
+            if outcome is not None:
+                if (not isinstance(outcome, Outcome) or op.read_only
+                        or outcome.observe is op.handler or outcome.observe is op.authorize):
+                    raise ValueError("A protected write requires a separate host observer")
+                if not set(outcome.rule_fields).issubset(op.parameters.get("required", [])):
+                    raise ValueError("Safety rule fields must be mandatory arguments")
+                outcome = Outcome(outcome.observer, copy.deepcopy(outcome.postcondition), outcome.observe,
+                                  outcome.rule_fields)
             bound = Operation(op.name, op.description, copy.deepcopy(op.parameters), op.handler, op.authorize,
-                              op.read_only, op.repeatable)
+                              op.read_only, op.repeatable, outcome, op.transaction)
             if not isinstance(bound.parameters, dict):
                 raise ValueError("Operation parameters must be a JSON Schema object")
             self._operations[op.name] = bound
@@ -145,6 +167,11 @@ class ProgrammaticExecutor:
                             contract_digest=self._contracts[op.name])
             if detail == "full":
                 item["parameters"] = copy.deepcopy(op.parameters)
+                if not op.read_only:
+                    item["write_verification"] = ("staged" if op.transaction is not None
+                                                  else "readback" if op.outcome else "unobserved")
+                if op.outcome:
+                    item["outcome"] = op.outcome.contract()
             selected.append(item)
         result = {"ok": True, "operations": selected, "catalog_digest": self.catalog_digest,
                 "next_offset": offset + limit if offset + limit < len(ranked) else None,
@@ -155,9 +182,9 @@ class ProgrammaticExecutor:
     def execute(self, execution_id: str, source: str, *, cancel=None):
         return self._execute(execution_id, source, cancel=cancel)
 
-    def invoke(self, execution_id: str, operation: str, arguments: dict, *, cancel=None):
+    def invoke(self, execution_id: str, operation: str, arguments: dict, *, cancel=None, claimed_value=_NO_CLAIM):
         """Native-shaped SDK dispatch through the identical admission/journal path."""
-        return self._execute(execution_id, None, direct=(operation, arguments), cancel=cancel)
+        return self._execute(execution_id, None, direct=(operation, arguments, claimed_value), cancel=cancel)
 
     def _visible_report(self, report):
         # Ledger I/O may block after an earlier scope check. Historical and
@@ -166,7 +193,7 @@ class ProgrammaticExecutor:
             self._check_scope()
         except ProgramError as exc:
             return {**report, "ok": False, "status": exc.status, "error": exc.code,
-                    "results": [], "receipts": []}
+                    "results": [], "receipts": [], "safety": {"completion": "unverified"}}
         return report
 
     def _execute(self, execution_id, source, *, direct=None, cancel=None):
@@ -182,11 +209,13 @@ class ProgrammaticExecutor:
                     tree = self._parse(source)
                     request = {"program": source}
                 else:
-                    name, arguments = direct
+                    name, arguments, claimed_value = direct
                     if name not in self._operations or not isinstance(arguments, dict):
                         raise ProgramError("INVALID_DIRECT_OPERATION")
                     arguments = self._value(arguments)
                     request = {"operation": name, "arguments": arguments}
+                    if claimed_value is not _NO_CLAIM:
+                        request["claim_digest"] = digest(self._value(claimed_value))
                 claim = self._ledger.claim_programmatic_run(execution_id, digest(request), self.scope_digest, self.catalog_digest)
                 self._check_scope()
             except Exception as exc:
@@ -198,14 +227,19 @@ class ProgrammaticExecutor:
                 return self._visible_report({"ok": False, "status": "unknown", "error": "PRIOR_EXECUTION_UNCONFIRMED",
                         "execution_id": execution_id, "replayed": True, "results": [],
                         "receipts": self._ledger.get_programmatic_receipts(execution_id)})
-            state = {"id": execution_id, "env": {}, "results": [], "receipts": [], "steps": 0,
+            state = {"id": execution_id, "env": {}, "results": [], "receipts": [], "steps": 0, "claims": [],
                      "started": time.monotonic(), "calls": 0, "cancel": cancel}
             status, error = "success", None
             try:
                 if direct is None:
                     self._block(tree.body, state)
                 else:
-                    self._emit(self._call(name, arguments, state), state)
+                    value = self._call(name, arguments, state)
+                    if claimed_value is _NO_CLAIM:
+                        self._emit(value, state)
+                    else:
+                        state["claims"].append({"step": 1, "value_digest": request["claim_digest"],
+                                                "premature": False})
             except ProgramError as exc:
                 status, error = exc.status, exc.code
             except Exception:
@@ -221,6 +255,12 @@ class ProgrammaticExecutor:
                                               "finalization": self._mediator.finalization_pending()},
                       "metrics": {"operations": state["calls"], "interpreter_steps": state["steps"],
                                   "elapsed_ms": round((time.monotonic()-state["started"])*1000, 3)}}
+            report["safety"] = assess(state["receipts"], state["claims"], state["results"],
+                                      report["pending_obligations"], status)
+            if report["safety"]["blocking"]:
+                report.update(ok=False, results=[])
+                if status == "success":
+                    report.update(status="error", error="COMPLETION_NOT_VERIFIED")
             if error:
                 report["error"] = error
             try:
@@ -228,7 +268,8 @@ class ProgrammaticExecutor:
             except Exception:
                 # A callback may have applied. Do not return selected data as a
                 # confirmed result when final receipt durability is unavailable.
-                return self._visible_report({**report, "ok": False, "status": "unknown", "error": "FINAL_RECEIPT_UNCONFIRMED", "results": []})
+                return self._visible_report({**report, "ok": False, "status": "unknown",
+                    "safety": {"completion": "unverified"}, "error": "FINAL_RECEIPT_UNCONFIRMED", "results": []})
             return self._visible_report(report)
 
     def _parse(self, source):
@@ -258,7 +299,7 @@ class ProgrammaticExecutor:
                 raise ProgramError("ASSIGNMENT_REQUIRES_LOCAL_NAME")
             if isinstance(node, ast.For) and (not isinstance(node.target, ast.Name) or node.orelse):
                 raise ProgramError("INVALID_PROGRAM_LOOP")
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id in {"ops", "emit", "len", "range", "sum", "min", "max", "sorted", "json"}:
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id in {"ops", "emit", "claim", "len", "range", "sum", "min", "max", "sorted", "json"}:
                 raise ProgramError("RESERVED_NAME")
             if isinstance(node, ast.Attribute) and (not isinstance(node.value, ast.Name) or node.value.id != "ops"
                                                      or node.attr not in self._operations):
@@ -267,7 +308,7 @@ class ProgrammaticExecutor:
                 if isinstance(node.func, ast.Attribute):
                     if node.args or any(k.arg is None for k in node.keywords) or len({k.arg for k in node.keywords}) != len(node.keywords):
                         raise ProgramError("OPERATIONS_REQUIRE_NAMED_ARGUMENTS")
-                elif not isinstance(node.func, ast.Name) or node.func.id not in {"emit", "len", "range", "sum", "min", "max", "sorted", "json"} or node.keywords:
+                elif not isinstance(node.func, ast.Name) or node.func.id not in {"emit", "claim", "len", "range", "sum", "min", "max", "sorted", "json"} or node.keywords:
                     raise ProgramError("UNSUPPORTED_PROGRAM_CALL")
         return tree
 
@@ -379,6 +420,13 @@ class ProgrammaticExecutor:
                 return self._call(node.func.attr, {k.arg: self._expr(k.value, state) for k in node.keywords}, state)
             values = [self._expr(v, state) for v in node.args]
             name = node.func.id
+            if name == "claim":
+                if (len(values) != 2 or type(values[0]) is not int or not 1 <= values[0] <= self.limits.calls
+                        or len(state["claims"]) >= self.limits.calls):
+                    raise ProgramError("INVALID_CLAIM")
+                state["claims"].append({"step": values[0], "value_digest": digest(self._value(values[1])),
+                                         "premature": values[0] > len(state["receipts"])})
+                return None
             if name == "json":
                 if len(values) != 1:
                     raise ProgramError("JSON_REQUIRES_ONE_VALUE")
@@ -398,6 +446,60 @@ class ProgrammaticExecutor:
             return self._value({"len": len, "sum": sum, "min": min, "max": max, "sorted": sorted}[name](*values))
         raise ProgramError("UNSUPPORTED_PROGRAM_EXPRESSION")
 
+    def _dispatch(self, op, arguments, receipt):
+        result = op.handler(copy.deepcopy(arguments))
+        if not isinstance(result, OperationResult) or result.status not in {"success", "error", "unknown"}:
+            raise ValueError("A host must classify its outcome")
+        value = self._value(result.value)
+        receipt.update(status=result.status, result_digest=digest(value))
+        return value
+
+    def _staged_dispatch(self, op, arguments, state, receipt):
+        """No publication until the actual private candidate satisfies the contract."""
+        receipt["transaction"] = "unknown"
+        value = None
+        with op.transaction() as tx:
+            if not isinstance(tx, WriteTransaction) or not callable(tx.commit) or not callable(tx.rollback):
+                raise ValueError("Invalid write transaction")
+            publish = False
+            try:
+                # Opening the transaction can wait on another writer.
+                self._check_scope()
+                self._check_contract(op)
+                self._tick(state)
+                value = self._dispatch(op, arguments, receipt)
+                if receipt["status"] == "success":
+                    staged_at = time.time()
+                    self._check_scope()
+                    self._tick(state)
+                    proof = op.outcome.verify(receipt, self.scope_digest, arguments, staged_at, phase="staged")
+                    receipt["precommit"] = proof
+                    if proof["status"] == "verified":
+                        receipt["rule_blocked"] = self._ledger.safety_rule_active(receipt["rule"])
+                        self._check_scope()
+                        self._check_contract(op)
+                        self._tick(state)
+                        deadline = staged_at + op.outcome.postcondition.get("observation_deadline_seconds", 60)
+                        if not proof["observed_at"] <= time.time() <= deadline:
+                            proof["status"] = "unverified"
+                        publish = proof["status"] == "verified" and not receipt["rule_blocked"]
+            except Exception:
+                # No host exception text crosses the program boundary.
+                publish = False
+            if publish:
+                # A failed acknowledgement does not prove the commit was refused.
+                if tx.commit() is not True:
+                    raise ValueError("Commit unconfirmed")
+                receipt["transaction"] = "committed"
+            else:
+                if tx.rollback() is not True:
+                    raise ValueError("Rollback unconfirmed")
+                receipt.update(transaction="rolled_back", status="error")
+                value = None
+        if receipt["transaction"] == "unknown":
+            raise ValueError("Transaction outcome unconfirmed")
+        return value
+
     def _call(self, name, arguments, state):
         state["calls"] += 1
         if state["calls"] > self.limits.calls:
@@ -409,8 +511,17 @@ class ProgrammaticExecutor:
         call_id = state["id"] + ":" + str(state["calls"])
         proposal = {"id": call_id, "name": name, "arguments": arguments}
         admitted, events = self._mediator.admit_proposals([copy.deepcopy(proposal)])
+        inputs = arguments
+        if op.outcome and op.outcome.rule_fields:
+            inputs = {k: arguments[k] for k in op.outcome.rule_fields if k in arguments}
+        rule = digest([self.scope_digest, name, self._contracts[name], digest(inputs)])
+        restricted = not op.read_only and self._ledger.safety_rule_active(rule)
+        inspection = set(self._mediator.inspection_tool_names()) if op.outcome else set()
+        missing_inspection = bool(inspection) and not any(
+            record.tool_name in inspection and record.status == "success"
+            for record in self._mediator.state.tool_results)
         authorization = {"ok": False}
-        if admitted:
+        if admitted and not restricted and not missing_inspection:
             try:
                 authorization = op.authorize(copy.deepcopy(arguments))
             except Exception:
@@ -425,7 +536,11 @@ class ProgrammaticExecutor:
         receipt = {"call_id": call_id, "operation": name, "arguments_digest": digest(arguments),
                    "contract_digest": self._contracts[name], "status": "started", "admission": events,
                    "host_authorized": allowed, "host_admission": host_decision,
-                   "repeatable": op.repeatable}
+                   "repeatable": op.repeatable, "write": not op.read_only, "rule": rule,
+                   "rule_blocked": restricted, "inspection_required": missing_inspection,
+                   "outcome_required": op.outcome is not None}
+        if op.transaction is not None:
+            receipt["transaction"] = "not_started"
         # Share the mediator's stable business identity; changing an explanation
         # or quantity cannot turn an uncertain write into a different effect.
         identity = self._mediator._effect_identity(op.contract(), arguments)
@@ -456,11 +571,22 @@ class ProgrammaticExecutor:
             state["receipts"].append(receipt)
             raise denied
         try:
-            result = op.handler(copy.deepcopy(arguments))
-            if not isinstance(result, OperationResult) or result.status not in {"success", "error", "unknown"}:
-                raise ValueError("A host must classify its outcome")
-            value = self._value(result.value)
-            receipt.update(status=result.status, result_digest=digest(value))
+            if op.transaction is not None:
+                value = self._staged_dispatch(op, arguments, state, receipt)
+            else:
+                value = self._dispatch(op, arguments, receipt)
+            if op.outcome and receipt["status"] == "success":
+                completed_at = time.time()
+                self._check_scope()
+                self._tick(state)
+                receipt["observation"] = op.outcome.verify(receipt, self.scope_digest, arguments, completed_at)
+                if (op.transaction is not None and receipt["observation"]["status"] == "verified"
+                        and receipt["observation"]["value_digest"] != receipt["precommit"]["value_digest"]):
+                    receipt["observation"]["status"] = "contradicted"
+                if receipt["observation"]["status"] != "verified":
+                    receipt["status"] = "unknown"
+                self._check_scope()
+                self._tick(state)
         except Exception:
             value = None
             receipt["status"] = "unknown"

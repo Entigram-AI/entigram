@@ -3,6 +3,8 @@ import re
 import sqlite3
 import uuid
 import hashlib
+from contextlib import contextmanager
+from contextvars import ContextVar
 from urllib.parse import quote
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -32,6 +34,7 @@ class LedgerManager:
     def __init__(self, db_path: str, *, read_only: bool = False):
         self.db_path = self._normalize_db_path(db_path)
         self.read_only = read_only
+        self._workspace_stage = ContextVar("workspace_write", default=None)
         if read_only and self.db_path == ":memory:":
             raise ValueError("An in-memory ledger cannot be opened read-only.")
         # Keep a persistent connection for in-memory databases to avoid losing data
@@ -132,6 +135,14 @@ class LedgerManager:
                 effect_key TEXT PRIMARY KEY, execution_id TEXT NOT NULL,
                 sequence INTEGER NOT NULL,
                 FOREIGN KEY(execution_id, sequence) REFERENCES programmatic_steps(execution_id, sequence)
+            )''')
+            conn.execute('''CREATE TABLE IF NOT EXISTS safety_cases (
+                execution_id TEXT PRIMARY KEY REFERENCES programmatic_runs(execution_id),
+                summary TEXT NOT NULL
+            )''')
+            conn.execute('''CREATE TABLE IF NOT EXISTS safety_events (
+                sequence INTEGER PRIMARY KEY, event_id TEXT UNIQUE NOT NULL,
+                kind TEXT NOT NULL, payload TEXT NOT NULL
             )''')
             # Table for settled decisions (Immutable Append-only)
             conn.execute('''
@@ -555,6 +566,85 @@ class LedgerManager:
             if name not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
+    @staticmethod
+    def _safety_state(conn):
+        cases = {row[0]: json.loads(row[1]) for row in conn.execute(
+            "SELECT execution_id, summary FROM safety_cases ORDER BY execution_id")}
+        events = [{"id": row[0], "kind": row[1], "data": json.loads(row[2])} for row in conn.execute(
+            "SELECT event_id, kind, payload FROM safety_events ORDER BY sequence")]
+        return {"cases": cases, "events": events}
+
+    def safety_state(self):
+        """Do not truncate unresolved findings to the audit display limit."""
+        conn = self._get_connection()
+        try:
+            with conn:
+                if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='safety_cases'").fetchone():
+                    return {"cases": {}, "events": []}
+                conn.execute("BEGIN")
+                return self._safety_state(conn)
+        finally:
+            if conn is not self._memory_conn:
+                conn.close()
+
+    def append_safety_event(self, kind, data, *, expected_state=None):
+        """Serialize reviews with evidence changes and materialize approved lessons."""
+        from entigram.governance.outcomes import fingerprint
+        if kind not in {"check", "proposal", "review"} or (kind != "check" and expected_state is None):
+            raise ValueError("Invalid safety event")
+        conn = self._get_connection()
+        try:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                if expected_state is not None and fingerprint(self._safety_state(conn)) != expected_state:
+                    raise ValueError("Safety evidence changed during review")
+                event_id = uuid.uuid4().hex
+                if kind == "proposal":
+                    proposal = conn.execute("""INSERT INTO improvement_proposals
+                        (title, affected_model, proposed_change, rationale, created_by, lifecycle_status)
+                        VALUES (?, ?, ?, ?, ?, 'Proposed')""",
+                        ("Restrict observed failure", data["operation"], json.dumps(data["evaluation"]),
+                         data["finding"], data["proposer"]))
+                    data = dict(data, proposal_id=proposal.lastrowid)
+                if kind == "review" and data["decision"] in {"activate", "retire", "reject"}:
+                    stage = {"activate": "Implemented", "retire": "Deprecated", "reject": "Rejected"}[data["decision"]]
+                    conn.execute("UPDATE improvement_proposals SET lifecycle_status=? WHERE id=?",
+                                 (stage, data["proposal_id"]))
+                    if stage == "Implemented":
+                        conn.execute("""INSERT INTO lessons
+                            (source_task, lesson, reusable_rule, confidence, lifecycle_status, agent_id)
+                            VALUES (?, ?, ?, ?, 'Active', ?)""",
+                            (data["subject"], "Deny an independently observed failed input",
+                             data["rule"], 1.0, data["signer"]))
+                    elif stage == "Deprecated":
+                        conn.execute("UPDATE lessons SET lifecycle_status='Archived' WHERE source_task=? AND reusable_rule=?",
+                                     (data["subject"], data["rule"]))
+                conn.execute("INSERT INTO safety_events(event_id,kind,payload) VALUES(?,?,?)",
+                             (event_id, kind, json.dumps(data, sort_keys=True, allow_nan=False)))
+                return event_id
+        finally:
+            if conn is not self._memory_conn:
+                conn.close()
+
+    def safety_rule_active(self, rule):
+        staged = self._workspace_stage.get()
+        if staged is not None:
+            return self._active_rule(staged, rule)
+        conn = self._get_connection()
+        try:
+            return self._active_rule(conn, rule)
+        finally:
+            if conn is not self._memory_conn:
+                conn.close()
+
+    @staticmethod
+    def _active_rule(conn, rule):
+        for row in conn.execute("SELECT payload FROM safety_events WHERE kind='review' ORDER BY sequence DESC"):
+            review = json.loads(row[0])
+            if review.get("rule") == rule and review["decision"] in {"activate", "retire"}:
+                return review["decision"] == "activate"
+        return False
+
     def claim_programmatic_run(self, execution_id, request_digest, scope_digest, catalog_digest):
         """Atomically reserve an exact program. Existing claims never authorize retries."""
         if self.read_only:
@@ -590,6 +680,13 @@ class LedgerManager:
                              (execution_id, sequence, json.dumps(receipt, sort_keys=True, allow_nan=False)))
                 if effect_key is not None:
                     conn.execute("INSERT INTO programmatic_effects VALUES (?, ?, ?)", (effect_key, execution_id, sequence))
+                if receipt.get("write") and receipt.get("host_authorized"):
+                    if self._active_rule(conn, receipt["rule"]):
+                        raise ValueError("Safety rule activated before dispatch")
+                    # A crash before the final report must not hide an outstanding effect.
+                    conn.execute("INSERT OR IGNORE INTO safety_cases VALUES (?,?)", (execution_id, json.dumps({
+                        "completion": "unverified", "blocking": True, "findings": ["unfinished_effect"],
+                        "steps": [], "claims": []})))
         finally:
             if conn is not self._memory_conn:
                 conn.close()
@@ -624,6 +721,15 @@ class LedgerManager:
                     (report["status"], json.dumps(report, sort_keys=True, allow_nan=False), execution_id)).rowcount
                 if changed != 1:
                     raise ValueError("Program was not started or already finalized")
+                safety = report.get("safety")
+                if safety and (safety["findings"] or safety["claims"] or any(
+                        step.get("write") for step in report["receipts"])):
+                    steps = [{key: step[key] for key in ("operation", "rule", "status", "observation",
+                              "transaction", "precommit",
+                              "call_id", "arguments_digest", "contract_digest") if key in step}
+                             for step in report["receipts"]]
+                    conn.execute("INSERT OR REPLACE INTO safety_cases VALUES (?,?)",
+                                 (execution_id, json.dumps(dict(safety, steps=steps), allow_nan=False)))
         finally:
             if conn is not self._memory_conn:
                 conn.close()
@@ -813,6 +919,43 @@ class LedgerManager:
         finally:
             if self.db_path != ":memory:": conn.close()
 
+    @contextmanager
+    def workspace_transaction(self):
+        """Hold a private SQLite candidate across the native write and staged read.
+
+        Only conflict and alignment methods participate. Admission and final
+        receipts are committed independently on either side of this transaction.
+        """
+        from entigram.governance.outcomes import sqlite_write_transaction
+
+        if self.read_only or self._workspace_stage.get() is not None:
+            raise ValueError("Workspace transaction unavailable")
+        conn = self._get_connection()
+        token = self._workspace_stage.set(conn)
+        try:
+            with sqlite_write_transaction(conn) as transaction:
+                yield transaction
+        finally:
+            self._workspace_stage.reset(token)
+            if conn is not self._memory_conn:
+                conn.close()
+
+    @contextmanager
+    def _workspace_writer(self):
+        staged = self._workspace_stage.get()
+        if staged is not None:
+            if not staged.in_transaction:
+                raise ValueError("Workspace transaction ended")
+            yield staged
+            return
+        conn = self._get_connection()
+        try:
+            with conn:
+                yield conn
+        finally:
+            if conn is not self._memory_conn:
+                conn.close()
+
     def record_alignment(
         self,
         source_domain: str,
@@ -835,10 +978,9 @@ class LedgerManager:
         runtime_observation_confidence: Optional[float] = None,
     ) -> bool:
         """Persists a semantic alignment with explicit grounding metadata."""
-        conn = self._get_connection()
         try:
             verified_at = datetime.now(timezone.utc).isoformat() if verified else None
-            with conn:
+            with self._workspace_writer() as conn:
                 conn.execute('''
                     INSERT INTO semantic_alignments (
                         source_domain, target_domain, source_concept, target_concept,
@@ -878,8 +1020,6 @@ class LedgerManager:
         except Exception as e:
             print(f"Ledger Error (Alignment): {e}")
             return False
-        finally:
-            if self.db_path != ":memory:": conn.close()
 
     def record_alignment_proposal(
         self,
@@ -913,7 +1053,7 @@ class LedgerManager:
 
     def get_alignments(self, source_domain: Optional[str] = None, trusted_only: bool = False) -> list:
         """Retrieves semantic alignments, optionally restricted to trusted operational alignments."""
-        conn = self._get_connection()
+        conn = self._workspace_stage.get() or self._get_connection()
         try:
             cursor = conn.cursor()
             query = '''
@@ -965,13 +1105,13 @@ class LedgerManager:
                 } for r in rows
             ]
         finally:
-            if self.db_path != ":memory:": conn.close()
+            if conn is not self._memory_conn and conn is not self._workspace_stage.get():
+                conn.close()
 
     def record_conflict(self, conflict_id: str, entity_type: str, proposed_states: str, source_agents: str) -> bool:
         """Logs a discovered contradiction for human review."""
-        conn = self._get_connection()
         try:
-            with conn:
+            with self._workspace_writer() as conn:
                 conn.execute('''
                     INSERT INTO conflicts (conflict_id, entity_type, proposed_states, source_agents)
                     VALUES (?, ?, ?, ?)
@@ -984,8 +1124,6 @@ class LedgerManager:
         except Exception as e:
             print(f"Ledger Error (Conflict): {e}")
             return False
-        finally:
-            if self.db_path != ":memory:": conn.close()
 
     def record_resolution(self, conflict_id: str, entity_type: str, state: str, rationale: str) -> bool:
         """Persists a human tie-breaker decision (appends new version) and removes the conflict."""
@@ -1016,7 +1154,7 @@ class LedgerManager:
 
     def get_pending_conflicts(self) -> list:
         """Retrieves all conflicts awaiting resolution."""
-        conn = self._get_connection()
+        conn = self._workspace_stage.get() or self._get_connection()
         try:
             cursor = conn.cursor()
             cursor.execute('SELECT conflict_id, entity_type, proposed_states, source_agents, timestamp FROM conflicts ORDER BY timestamp DESC')
@@ -1031,7 +1169,8 @@ class LedgerManager:
                 } for r in rows
             ]
         finally:
-            if self.db_path != ":memory:": conn.close()
+            if conn is not self._memory_conn and conn is not self._workspace_stage.get():
+                conn.close()
 
     def get_resolution(self, conflict_id: str) -> Optional[Dict[str, Any]]:
         """Retrieves the latest decision by its ID."""
@@ -2695,6 +2834,12 @@ class LedgerManager:
         conn = self._get_connection()
         try:
             with conn:
+                expected = (metadata or {}).get("safety_evidence_digest")
+                if expected:
+                    from entigram.governance.outcomes import fingerprint
+                    conn.execute("BEGIN IMMEDIATE")
+                    if fingerprint(self._safety_state(conn)) != expected:
+                        return False
                 conn.execute('''
                     INSERT INTO delivery_snapshots
                         (snapshot_id, expectation_count, missing_proof_count, schema_hash,

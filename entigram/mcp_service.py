@@ -15,15 +15,18 @@ from entigram.workspace_lifecycle import is_workspace_paused, paused_error
 
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,127}$")
 _INTERNAL_PROGRAM_OPERATION = ContextVar("entigram_internal_program_operation", default=False)
+_PROGRAM_BROKER = ContextVar("entigram_program_broker", default=None)
 
 
 @contextmanager
-def internal_program_operation():
+def internal_program_operation(broker=None):
     """Inner results remain in the runtime; they are not model-facing MCP traffic."""
     token = _INTERNAL_PROGRAM_OPERATION.set(True)
+    broker_token = _PROGRAM_BROKER.set(broker)
     try:
         yield
     finally:
+        _PROGRAM_BROKER.reset(broker_token)
         _INTERNAL_PROGRAM_OPERATION.reset(token)
 
 
@@ -97,6 +100,32 @@ class EntigramMCPService:
 
     def __init__(self, target_dir: str = "."):
         self.target_dir = Path(target_dir).expanduser().resolve()
+
+    def _write_broker(self):
+        broker = _PROGRAM_BROKER.get()
+        if broker is None:
+            return EntigramBroker(str(self.target_dir))
+        if broker.target_dir != self.target_dir:
+            raise ValueError("Program broker is for a different workspace")
+        return broker
+
+    def _write_checked(self, broker, name, data, writer, **values) -> Optional[bool]:
+        """Native writes own their transaction. None means the effect is uncertain."""
+        from entigram.governance.outcomes import workspace_matches
+
+        if _PROGRAM_BROKER.get() is not None:
+            return writer(**values)
+        try:
+            with broker.ledger.workspace_transaction() as tx:
+                if (not writer(**values) or not workspace_matches(name, broker.ledger, data)
+                        or is_workspace_paused(self.target_dir)
+                        or not broker.warden.verify_integrity(emit_human=False)):
+                    return False if tx.rollback() is True else None
+                if tx.commit() is not True:
+                    return None
+            return True if workspace_matches(name, broker.ledger, data) else None
+        except Exception:
+            return None
 
     @_track_mcp_usage("etg_get_schemas")
     def get_schemas(self) -> str:
@@ -375,7 +404,7 @@ class EntigramMCPService:
         if source_artifact is not None and not isinstance(source_artifact, str):
             return self._error("alignment", "INVALID_SOURCE_ARTIFACT", "source_artifact must be a string")
 
-        broker = EntigramBroker(str(self.target_dir))
+        broker = self._write_broker()
         if not broker.warden.verify_integrity():
             return self._error("alignment", "SCHEMA_INTEGRITY_FAILED", "schema integrity check failed")
 
@@ -389,7 +418,8 @@ class EntigramMCPService:
         except ValueError as e:
             return self._error("alignment", "RELATIONAL_GUARD_FAILED", str(e))
 
-        ok = broker.ledger.record_alignment_proposal(
+        ok = self._write_checked(
+            broker, "etg_propose_alignment", data, broker.ledger.record_alignment_proposal,
             source_domain=data["source_domain"],
             target_domain=data["target_domain"],
             source_concept=data["source_concept"],
@@ -400,6 +430,8 @@ class EntigramMCPService:
             evidence_type="schema_match",
             source_artifact=source_artifact,
         )
+        if ok is None:
+            return self._error("alignment", "COMMIT_UNCONFIRMED", "Inspect the ledger before retrying")
         if not ok:
             return self._error("alignment", "LEDGER_WRITE_FAILED", "ledger write failed")
 
@@ -461,16 +493,19 @@ class EntigramMCPService:
                         f"Attribute {attr} not found on entity {data['entity_type']}",
                     )
 
-        broker = EntigramBroker(str(self.target_dir))
+        broker = self._write_broker()
         if not broker.warden.verify_integrity():
             return self._error("conflict", "SCHEMA_INTEGRITY_FAILED", "schema integrity check failed")
 
-        ok = broker.ledger.record_conflict(
+        ok = self._write_checked(
+            broker, "etg_log_conflict", data, broker.ledger.record_conflict,
             conflict_id=data["conflict_id"],
             entity_type=data["entity_type"],
             proposed_states=json.dumps(proposed_states, sort_keys=True),
             source_agents=json.dumps([data["agent_id"]], sort_keys=True),
         )
+        if ok is None:
+            return self._error("conflict", "COMMIT_UNCONFIRMED", "Inspect the ledger before retrying")
         if not ok:
             return self._error("conflict", "LEDGER_WRITE_FAILED", "ledger write failed")
 

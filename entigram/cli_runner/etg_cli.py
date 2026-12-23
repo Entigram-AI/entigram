@@ -2507,6 +2507,28 @@ def _main():
     broker_subparsers.add_parser("sense", help="Scan active domains for contradictions")
     broker_subparsers.add_parser("sync", help="Propagate human resolutions to domain states")
 
+    safety = subparsers.add_parser("safety", help="Inspect verified outcomes and review restrictive safety rules")
+    safety.add_argument("--dir", default=".")
+    safety.set_defaults(json_output=True)
+    safety_commands = safety.add_subparsers(dest="safety_command", required=True)
+    safety_commands.add_parser("status", help="List findings and active restrictions")
+    inspect_case = safety_commands.add_parser("inspect", help="Inspect a recorded execution without raw data")
+    inspect_case.add_argument("execution")
+    proposal = safety_commands.add_parser("propose", help="Replay a deny-only rule against historical observations")
+    proposal.add_argument("execution")
+    proposal.add_argument("--step", type=int, required=True)
+    proposal.add_argument("--by", required=True)
+    request = safety_commands.add_parser("request", help="Prepare an exact, short-lived review request")
+    request.add_argument("subject")
+    request.add_argument("--decision", required=True, choices=["activate", "retire", "reject", "acknowledge"])
+    request.add_argument("--reason", required=True)
+    sign = safety_commands.add_parser("sign", help="Sign a reviewed request with a protected personal key")
+    sign.add_argument("--request", required=True)
+    sign.add_argument("--signer", required=True)
+    sign.add_argument("--key")
+    apply_review = safety_commands.add_parser("apply", help="Verify and apply a signed decision")
+    apply_review.add_argument("--assertion", required=True)
+
     # improve command (improvement proposal lifecycle)
     improve_parser = subparsers.add_parser("improve", help="Manage Entigram improvement proposals")
     improve_subparsers = improve_parser.add_subparsers(dest="improve_command", help="Improve commands")
@@ -5836,6 +5858,38 @@ RELATIONSHIPS:
             ):
                 sys.exit(1)
     
+    elif args.command == "safety":
+        from entigram.broker import EntigramBroker
+        from entigram.governance.improvement import REVIEW_KIND, SafetyReview
+        from entigram.governance.outcomes import fingerprint
+        try:
+            with EntigramBroker(args.dir, seed_synonyms=False) as broker:
+                review = SafetyReview(broker.ledger, broker.target_dir)
+                if args.safety_command == "status":
+                    result = broker.safety_status()
+                elif args.safety_command == "inspect":
+                    result = broker.ledger.safety_state()["cases"][args.execution]
+                elif args.safety_command == "propose":
+                    result = review.propose(args.execution, args.step, args.by)
+                elif args.safety_command == "request":
+                    result = review.request(args.subject, args.decision, args.reason)
+                elif args.safety_command == "sign":
+                    requested = json.loads(Path(args.request).read_text())
+                    current = review.request(requested["subject"], requested["decision"], requested["reason"],
+                                             expires_at=requested["expires_at"])
+                    if fingerprint(current) != fingerprint(requested):
+                        raise ValueError("Review request no longer matches current evidence")
+                    identity = _personal_identity(broker.target_dir, args.signer, args.key)
+                    result = identity.sign(REVIEW_KIND, current)
+                else:
+                    assertion = json.loads(Path(args.assertion).read_text())
+                    result = {"review_id": review.apply(assertion)}
+            print(json.dumps(result, indent=2, sort_keys=True))
+            if args.safety_command == "status" and not result["valid"]:
+                sys.exit(1)
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}))
+            sys.exit(1)
     elif args.command == "improve":
         from entigram.broker import EntigramBroker
         broker = EntigramBroker(args.dir)
