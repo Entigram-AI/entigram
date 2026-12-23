@@ -19,6 +19,8 @@ class TestEntigramSelfImprovementModel(unittest.TestCase):
         _, entities, relationships = _load_project_model()
 
         expected_entities = {
+            "Outcome_Observation", "Verified_Claim", "Safety_Finding",
+            "Safety_Review", "Safety_Trial", "Staged_Write",
             "Entigram_Expectation",
             "Entigram_Delivery_Evidence",
             "Entigram_Delivery_Evaluation",
@@ -134,10 +136,17 @@ class TestEntigramSelfImprovementModel(unittest.TestCase):
                 "python -m unittest tests.test_model_coverage passed",
                 "python -m unittest tests.test_programmatic tests.test_mcp_server passed",
                 "python -m unittest tests.test_programmatic_benchmark passed",
+                "python -m unittest tests.test_verified_outcomes passed",
+                "python -m unittest tests.test_verified_outcomes.SafetyLifecycleTests passed",
+                "python -m unittest tests.test_safety_benchmark passed",
+                "python -m unittest tests.test_staged_writes passed",
             ]
         )
 
         names = {item["name"] for item in checklist["items"]}
+        self.assertIn("Verify Staged Writes Before Commit", names)
+        self.assertTrue({"Independently Verified Claims", "Governed Safety Improvement",
+                         "Paired Adversarial Safety Evaluation"}.issubset(names))
         self.assertIn("Entigram Self-Improvement Loop", names)
         self.assertIn("Agent Delivery Proof", names)
         self.assertIn("Agent Capability Routing", names)

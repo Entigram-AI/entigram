@@ -73,8 +73,13 @@ class ExpectationGuard:
             return initial
 
         verification_results: List[Dict[str, Any]] = []
+        from .improvement import apply_gate, check_bindings, record_check, safety_status
+        bindings = check_bindings(self.target_dir) if self.ledger else {}
         if run_validation_checks:
             affected = {name for entry in coverage["entries"] if entry["mode"] == "covered" for name in entry["expectations"]}
+            if self.ledger:
+                unresolved = safety_status(self.ledger, self.target_dir)["pending"].values()
+                affected.update(item["expectation"] for item in unresolved if "expectation" in item)
             missing = [
                 item for item in initial.get("items", [])
                 if item.get("status") != STATUS_BLOCKED and (item.get("status") != STATUS_PASSED or item.get("name") in affected)
@@ -86,6 +91,9 @@ class ExpectationGuard:
                     timeout=timeout,
                 )
                 verification_results.append(result)
+                if self.ledger:
+                    # Always bind to the modeled item, even if a runner omits its identity.
+                    record_check(self.ledger, item["name"], bindings[item["name"]], result)
 
         final = self.commissioner.build_checklist(
             proofs=proofs,
@@ -108,6 +116,8 @@ class ExpectationGuard:
             "verification_results": verification_results,
             "handoff_verdict": verdict,
         }
+        if self.ledger:
+            apply_gate(final, safety_status(self.ledger, self.target_dir))
         return final
 
     def format_result(self, result: Dict[str, Any]) -> str:
@@ -133,7 +143,8 @@ class ExpectationGuard:
         verdict = guard.get("handoff_verdict", "PASSED" if result.get("valid") else "FAILED")
         lines.append("")
         lines.append(f"Expectation guard: {verdict}")
-        return "\n".join(lines)
+        from .improvement import gate_message
+        return "\n".join(lines) + gate_message(result)
 
     def _run_validation_check(
         self,

@@ -196,6 +196,9 @@ def _programmatic_server(native, functions, target_dir, supplied_executor=None):
         instructions="Discover operation contracts with etg_search_operations, then use etg_execute_program. "
         "Programs use ops.NAME(named=value), for/if, JSON values and emit(value); no imports or arbitrary Python. "
         "Use json(value) to encode native string-payload arguments. Every operation is independently admitted. "
+        "Inspect the workspace using etg_get_workspace_context before Core writes. "
+        "Use claim(step, value) after each observed write, numbering operations from 1. "
+        "Only safety.completion=verified supports those claims. emit values are unverified. "
         "Execution IDs recover exact historical receipts; uncertainty never grants a retry.")
     root = Path(target_dir).expanduser().resolve()
     runtime = supplied_executor
@@ -207,6 +210,8 @@ def _programmatic_server(native, functions, target_dir, supplied_executor=None):
             if runtime is None:
                 from entigram.broker import EntigramBroker
                 from entigram.governance.warden import Warden
+                from entigram.governance.outcomes import workspace_outcome
+                broker = EntigramBroker(str(root))
                 tools = await native.list_tools()
                 operations = []
                 for tool in tools:
@@ -216,15 +221,17 @@ def _programmatic_server(native, functions, target_dir, supplied_executor=None):
                             return {"ok": False}
                         return {"ok": read_only or Warden(str(root)).verify_integrity(emit_human=False)}
                     def invoke(arguments, name=tool.name):
-                        with internal_program_operation():
+                        with internal_program_operation(broker):
                             data = json.loads(functions[name](**arguments))
                         return OperationResult("success" if data.get("ok") is True else "error", data)
+                    outcome = None if read_only else workspace_outcome(tool.name, broker.ledger)
                     operations.append(Operation(tool.name, tool.description or "", tool.input_schema,
-                                                invoke, authorize, read_only=read_only))
+                                                invoke, authorize, read_only=read_only, outcome=outcome,
+                                                transaction=None if read_only else broker.ledger.workspace_transaction))
                 mediator = HydratedPolicyMediator([], [op.contract() for op in operations])
-                broker = EntigramBroker(str(root))
                 fingerprint = Warden(str(root)).generate_fingerprint()
                 runtime = ProgrammaticExecutor(operations, mediator, broker.ledger,
+                    require_staging=True,
                     scope_id=json.dumps({"workspace": str(root), "contract": fingerprint}, sort_keys=True),
                     scope_is_live=lambda: not is_workspace_paused(root)
                         and Warden(str(root)).generate_fingerprint() == fingerprint)
@@ -255,6 +262,7 @@ def _programmatic_server(native, functions, target_dir, supplied_executor=None):
         """Run bounded code over ops.NAME(named=value), for/if and JSON values; emit only selected results.
 
         No imports, filesystem, network, arbitrary functions or eval. Use json(value) for string-payload operations.
+        Use claim(step, value) for observed outcomes. emit() is unverified, even when ok is true.
         Every operation needs fresh admission and a durable receipt. Exact IDs recover historical results;
         unknown attempts are never retried. Registered host callbacks retain credentials and I/O deadlines.
         """

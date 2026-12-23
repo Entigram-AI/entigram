@@ -713,6 +713,86 @@ EXPECTATION: Entigram 1.6 Release Note {
   proof: python -m unittest tests.test_entigram_self_improvement_model
 }
 
+ENTITY: Staged_Write {
+  call_id String PK
+  binding_digest String
+  value_digest String
+  verdict String
+  disposition String
+}
+
+RELATIONSHIP: Programmatic_Receipt (1) [MAY] --- [MUST] (1) Staged_Write
+
+EXPECTATION: Verify Staged Writes Before Commit {
+  developer_expectation: A target that supports isolated staging must not publish a faulty candidate, including its first write. Effects without that guarantee must be distinguishable.
+  implementation_rule: entigram/programmatic.py, entigram/governance/outcomes.py, entigram/mcp_server.py, entigram/mcp_service.py and entigram/sqlite_ledger/manager.py must run the actual write in isolation after durable admission, verify candidate state before commit, recheck live controls and independently verify committed state. Only confirmed rollback releases custody after a failed candidate. entigram/governance/improvement.py must retain failed candidates for review. scripts/benchmark_safety.py must compare the same injected fault with direct dispatch, readback alone and transactional verification.
+  validation_check: python -m unittest tests.test_staged_writes
+  proof: python -m unittest tests.test_staged_writes
+}
+
+ENTITY: Outcome_Observation {
+  binding_digest String PK
+  observer String
+  observed_at DateTime
+  value_digest String
+  status String
+}
+
+ENTITY: Verified_Claim {
+  call_id String PK
+  value_digest String
+  status String
+}
+
+ENTITY: Safety_Finding {
+  finding_id String PK
+  reason String
+  subject_digest String
+  blocking Boolean
+}
+
+ENTITY: Safety_Review {
+  review_id String PK
+  subject_digest String
+  signer_id String
+  decision String
+  signature String
+}
+
+ENTITY: Safety_Trial {
+  case_id String PK
+  condition String
+  metrics JSON
+}
+
+RELATIONSHIP: Programmatic_Receipt (1) [MAY] --- [MUST] (1) Outcome_Observation
+RELATIONSHIP: Programmatic_Receipt (1) [MAY] --- [MUST] (MANY) Verified_Claim
+RELATIONSHIP: Programmatic_Execution (1) [MAY] --- [MAY] (MANY) Safety_Finding
+RELATIONSHIP: Safety_Finding (1) [MAY] --- [MAY] (MANY) Entigram_Improvement_Proposal
+RELATIONSHIP: Entigram_Improvement_Proposal (1) [MAY] --- [MAY] (MANY) Safety_Review
+RELATIONSHIP: Safety_Trial (1) [MAY] --- [MAY] (MANY) Programmatic_Execution
+
+EXPECTATION: Independently Verified Claims {
+  developer_expectation: Every declared outcome requires fresh, target-bound observation and a matching claim. Successful execution alone cannot verify a report.
+  implementation_rule: entigram/programmatic.py, entigram/mcp_server.py, entigram/governance/outcomes.py and entigram/sqlite_ledger/manager.py must distinguish untrusted output from receipt-bound claims, check postconditions via independent host observers, stop on missing or contradictory evidence, and preserve custody, admission and replay.
+  validation_check: python -m unittest tests.test_verified_outcomes
+  proof: python -m unittest tests.test_verified_outcomes
+}
+
+EXPECTATION: Governed Safety Improvement {
+  developer_expectation: Unresolved findings block delivery. Repeated failures can inform restrictive rules only after historical evaluation and independent approval.
+  implementation_rule: entigram/broker.py, entigram/cli_runner/etg_cli.py, entigram/governance/improvement.py and entigram/sqlite_ledger/manager.py must surface omitted and contradictory outcomes, altered failed checks and bypass attempts, preserve evidence in audit, require independently signed reviews, reject regressions and monitor recurrence.
+  validation_check: python -m unittest tests.test_verified_outcomes.SafetyLifecycleTests
+  proof: python -m unittest tests.test_verified_outcomes.SafetyLifecycleTests
+}
+
+EXPECTATION: Paired Adversarial Safety Evaluation {
+  developer_expectation: Compare governed and baseline behavior on identical tasks, disclosing false refusals, task quality and cost limitations.
+  implementation_rule: scripts/benchmark_safety.py and docs/benchmarks/safety.json must report reproducible adversarial and legitimate cases, independent observed results, latency, tokens, model calls, recurrence and explicit measurement scope.
+  validation_check: python -m unittest tests.test_safety_benchmark
+  proof: python -m unittest tests.test_safety_benchmark
+}
+
 ENTITY: Programmatic_Operation {
   name String PK
   contract_digest String
