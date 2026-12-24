@@ -17,6 +17,12 @@
 * harden SQLite ledger concurrency with WAL mode and busy timeouts
 * close warning-producing registry, broker, router, and hydration resources
 
+## [2.29.0](https://github.com/Entigram-AI/entigram/compare/v2.28.0...v2.29.0) (2026-12-24)
+
+### Features
+
+* require verified agent writes or explicit safety exceptions and monitor runtime drift ([#133](https://github.com/Entigram-AI/entigram/issues/133)) ([759ad2c](https://github.com/Entigram-AI/entigram/commit/759ad2c3bc6b1dba9d94ab12962a4e103bc547fb))
+
 ## [2.28.0](https://github.com/Entigram-AI/entigram/compare/v2.27.0...v2.28.0) (2026-12-23)
 
 ### Features
