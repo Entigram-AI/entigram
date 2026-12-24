@@ -17,6 +17,12 @@
 * harden SQLite ledger concurrency with WAL mode and busy timeouts
 * close warning-producing registry, broker, router, and hydration resources
 
+## [2.29.1](https://github.com/Entigram-AI/entigram/compare/v2.29.0...v2.29.1) (2026-12-24)
+
+### Bug Fixes
+
+* match the MCP Registry namespace to the GitHub OIDC identity ([#134](https://github.com/Entigram-AI/entigram/issues/134)) ([fdcacb1](https://github.com/Entigram-AI/entigram/commit/fdcacb1fa2b720030e1903edb1dca97ea0418547))
+
 ## [2.29.0](https://github.com/Entigram-AI/entigram/compare/v2.28.0...v2.29.0) (2026-12-24)
 
 ### Features

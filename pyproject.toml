@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "entigram-ai"
-version = "2.29.0"
+version = "2.29.1"
 description = "AI agent safety and semantic governance with tool authorization, outcome verification and audit evidence"
 keywords = ["ai agent safety", "agent governance", "mcp", "runtime verification", "ai guardrails"]
 readme = "README.md"
