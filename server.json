@@ -1,6 +1,6 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.entigram-ai/entigram",
+  "name": "io.github.Entigram-AI/entigram",
   "title": "Entigram Agent Safety",
   "description": "AI agent safety with action admission, independent outcome checks and auditable evidence.",
   "repository": {

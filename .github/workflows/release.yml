@@ -50,6 +50,12 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Check the case-sensitive MCP namespace before tagging
+        if: ${{ github.repository == 'Entigram-AI/entigram' }}
+        run: |
+          jq -e --arg name "io.github.$GITHUB_REPOSITORY" '.name == $name' server.json
+          grep -Fxq "<!-- mcp-name: io.github.$GITHUB_REPOSITORY -->" README.md
+
       - name: Plan release
         id: plan
         env:
@@ -190,9 +196,10 @@ jobs:
         run: |
           set -eu
           version="${TAG#v}"
-          jq -e --arg v "$version" '.name == "io.github.entigram-ai/entigram" and .version == $v and .packages[0].version == $v and .packages[0].identifier == "entigram-ai"' server.json
+          name="io.github.$GITHUB_REPOSITORY"
+          jq -e --arg v "$version" --arg name "$name" '.name == $name and .version == $v and .packages[0].version == $v and .packages[0].identifier == "entigram-ai"' server.json
           curl -fsS --retry 6 --retry-all-errors --retry-delay 10 "https://pypi.org/pypi/entigram-ai/$version/json" |
-            jq -e --arg v "$version" '.info.version == $v and (.info.description | contains("mcp-name: io.github.entigram-ai/entigram"))'
+            jq -e --arg v "$version" --arg name "$name" '.info.version == $v and (.info.description | contains("mcp-name: " + $name))'
       - name: Publish the matching release via GitHub OIDC
         run: |
           set -eu
@@ -205,8 +212,9 @@ jobs:
       - name: Verify the public entry
         run: |
           version=$(jq -r .version server.json)
-          curl -fsS --retry 5 --retry-all-errors --retry-delay 10 "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.entigram-ai%2Fentigram/versions/$version" |
-            jq -e --arg v "$version" '.server.name == "io.github.entigram-ai/entigram" and .server.version == $v'
+          encoded=$(jq -r '.name | @uri' server.json)
+          curl -fsS --retry 5 --retry-all-errors --retry-delay 10 "https://registry.modelcontextprotocol.io/v0.1/servers/$encoded/versions/$version" |
+            jq -e --arg v "$version" --arg name "io.github.$GITHUB_REPOSITORY" '.server.name == $name and .server.version == $v'
 
   homebrew:
     needs: [release-orchestrator, publish]

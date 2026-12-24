@@ -4,7 +4,7 @@
 
 # Entigram · AI Agent Safety and Shared Context
 
-<!-- mcp-name: io.github.entigram-ai/entigram -->
+<!-- mcp-name: io.github.Entigram-AI/entigram -->
 
 [![M8ven Verified](https://m8ven.ai/badge/mcp/entigram-ai-entigram-2fzem6)](https://m8ven.ai/mcp/entigram-ai-entigram-2fzem6)
 <!-- m8ven-verify: edc3592a94786ccd5ba9725301dc70a5 -->
