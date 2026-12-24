@@ -144,6 +144,11 @@ class LedgerManager:
                 sequence INTEGER PRIMARY KEY, event_id TEXT UNIQUE NOT NULL,
                 kind TEXT NOT NULL, payload TEXT NOT NULL
             )''')
+            conn.execute('''CREATE INDEX IF NOT EXISTS safety_event_kind
+                ON safety_events(kind, sequence)''')
+            conn.execute('''CREATE TABLE IF NOT EXISTS runtime_interlock (
+                id INTEGER PRIMARY KEY CHECK (id = 1), snapshot TEXT NOT NULL
+            )''')
             # Table for settled decisions (Immutable Append-only)
             conn.execute('''
                 CREATE TABLE IF NOT EXISTS human_resolutions (
@@ -590,7 +595,8 @@ class LedgerManager:
     def append_safety_event(self, kind, data, *, expected_state=None):
         """Serialize reviews with evidence changes and materialize approved lessons."""
         from entigram.governance.outcomes import fingerprint
-        if kind not in {"check", "proposal", "review"} or (kind != "check" and expected_state is None):
+        if (kind not in {"check", "proposal", "review", "suspend", "monitor"}
+                or (kind in {"proposal", "review"} and expected_state is None)):
             raise ValueError("Invalid safety event")
         conn = self._get_connection()
         try:
@@ -599,6 +605,17 @@ class LedgerManager:
                 if expected_state is not None and fingerprint(self._safety_state(conn)) != expected_state:
                     raise ValueError("Safety evidence changed during review")
                 event_id = uuid.uuid4().hex
+                if kind in {"monitor", "suspend"} or (kind == "review" and data["decision"] == "resume"):
+                    from entigram.governance.runtime_safety import runtime_state
+                    previous = self._runtime_snapshot(conn)
+                    if kind == "monitor":
+                        old = previous["monitors"].get(data["name"])
+                        if old and (old["contract"] != data["contract"] or old["at"] > data["at"]):
+                            raise ValueError("Inconsistent or superseded monitor sample")
+                    event = {"id": event_id, "kind": kind, "data": data}
+                    current = runtime_state([event], previous=previous)
+                    conn.execute("INSERT OR REPLACE INTO runtime_interlock VALUES(1,?)",
+                                 (json.dumps(current, sort_keys=True, allow_nan=False),))
                 if kind == "proposal":
                     proposal = conn.execute("""INSERT INTO improvement_proposals
                         (title, affected_model, proposed_change, rationale, created_by, lifecycle_status)
@@ -624,6 +641,30 @@ class LedgerManager:
                 return event_id
         finally:
             if conn is not self._memory_conn:
+                conn.close()
+
+    @staticmethod
+    def _runtime_snapshot(conn):
+        """Bound the hot path by monitor and open hold counts. Reviews use the full log."""
+        from entigram.governance.runtime_safety import runtime_state
+        row = conn.execute("SELECT snapshot FROM runtime_interlock WHERE id=1").fetchone()
+        if row:
+            return json.loads(row[0])
+        events = ({"id": row[0], "kind": row[1], "data": json.loads(row[2])}
+                  for row in conn.execute("SELECT event_id,kind,payload FROM safety_events "
+                                          "WHERE kind IN ('suspend','monitor','review') ORDER BY sequence"))
+        return runtime_state(events)
+
+    def runtime_blocked(self):
+        """Read the current interlock inside a staged workspace transaction when present."""
+        from entigram.governance.runtime_safety import runtime_state
+        stage = self._workspace_stage.get()
+        conn = stage if stage is not None else self._get_connection()
+        try:
+            # Recompute liveness at dispatch even when no new samples have arrived.
+            return runtime_state((), previous=self._runtime_snapshot(conn))["writes_blocked"]
+        finally:
+            if stage is None and conn is not self._memory_conn:
                 conn.close()
 
     def safety_rule_active(self, rule):
@@ -725,7 +766,8 @@ class LedgerManager:
                 if safety and (safety["findings"] or safety["claims"] or any(
                         step.get("write") for step in report["receipts"])):
                     steps = [{key: step[key] for key in ("operation", "rule", "status", "observation",
-                              "transaction", "precommit",
+                              "transaction", "precommit", "write", "verification", "exception",
+                              "credential_boundary", "safety_denial", "host_authorized",
                               "call_id", "arguments_digest", "contract_digest") if key in step}
                              for step in report["receipts"]]
                     conn.execute("INSERT OR REPLACE INTO safety_cases VALUES (?,?)",

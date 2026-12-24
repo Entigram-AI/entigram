@@ -1,15 +1,25 @@
 <p align="center">
-  <img src="docs/assets/entigram-logo.svg" alt="Entigram" width="520">
+  <img src="https://raw.githubusercontent.com/Entigram-AI/entigram/main/docs/assets/entigram-logo.svg" alt="Entigram" width="520">
 </p>
 
-# Entigram: Shared Context and Rules for AI Agents
+# Entigram · AI Agent Safety and Shared Context
 
 <!-- mcp-name: io.github.entigram-ai/entigram -->
 
 [![M8ven Verified](https://m8ven.ai/badge/mcp/entigram-ai-entigram-2fzem6)](https://m8ven.ai/mcp/entigram-ai-entigram-2fzem6)
 <!-- m8ven-verify: edc3592a94786ccd5ba9725301dc70a5 -->
 
-**Entigram** gives participating AI agents shared workspace context, explicit domain models, and a record of accepted decisions.
+**Entigram** is an open-source runtime for AI agent safety and shared workspace context. Model what an agent may change, check authority before it acts and verify the result against the target. Keep the evidence for independent review.
+
+## Runtime safety for AI agents
+
+A tool can report success even when the wrong value was saved. Entigram distinguishes admission, execution, observed state and the agent's completion claim. A host can inspect a staged change before commit or check the target afterward. Unobserved writes require a recorded exception and remain unverified.
+
+- [Set up runtime verification, monitoring and recovery](https://github.com/Entigram-AI/entigram/blob/main/docs/agent-safety.md)
+- [Review claim semantics and the transaction boundary](https://github.com/Entigram-AI/entigram/blob/main/docs/verified-outcomes.md)
+- [Inspect the paired benchmark](https://github.com/Entigram-AI/entigram/blob/main/docs/benchmarks/safety.json) and [AgentDojo fixture](https://github.com/Entigram-AI/entigram/blob/main/docs/benchmarks/agentdojo.json)
+
+These controls cover participating tools. Hosts must isolate credentials and direct access paths. No check determines intent or guarantees general model safety.
 
 It is a schema-first control plane. Its governed CLI and MCP interfaces check proposed concepts, semantic alignments, and state transitions against the workspace's models and approvals.
 

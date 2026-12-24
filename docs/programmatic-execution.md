@@ -126,7 +126,9 @@ For operations with isolated staging, supply a host transaction factory and
 an outcome observer that reads the candidate while the transaction is open.
 Set `require_staging=True` on the executor to reject any write binding without
 this capability. Core enables this for its programmatic operations. Full
-discovery identifies writes as `staged`, `readback`, or `unobserved`.
+discovery identifies writes as `staged`, `readback`, `observer_required`, `exception`
+or `expired_exception`. Without an observer, only a live host-issued
+[exception](agent-safety.md) allows dispatch and completion stays unverified.
 See [staging and recovery](verified-outcomes.md#preventing-a-faulty-commit).
 
 Repeatability must be explicitly authorized in the original argument contract
@@ -171,9 +173,9 @@ Recorded offline run (seven trials per mode, Apple arm64, Python 3.14.11):
 
 | Registered operations | Fewer serialized trace tokens | Native median | Programmatic median |
 | --- | --- | --- | --- |
-| 8 | 97.70% | 94.7 ms | 53.9 ms |
-| 128 | 98.31% | 73.1 ms | 41.9 ms |
-| 1,024 | 99.44% | 116.1 ms | 50.4 ms |
+| 8 | 97.76% | 75.5 ms | 44.4 ms |
+| 128 | 98.36% | 100.6 ms | 59.2 ms |
+| 1,024 | 99.45% | 114.2 ms | 44.9 ms |
 
 These timings were collected on a shared host with uncontrolled background load.
 The raw samples vary substantially; use them as local observations and rerun on

@@ -117,9 +117,11 @@ class EntigramMCPService:
             return writer(**values)
         try:
             with broker.ledger.workspace_transaction() as tx:
-                if (not writer(**values) or not workspace_matches(name, broker.ledger, data)
+                if (broker.ledger.runtime_blocked() or not writer(**values) or not workspace_matches(name, broker.ledger, data)
                         or is_workspace_paused(self.target_dir)
                         or not broker.warden.verify_integrity(emit_human=False)):
+                    return False if tx.rollback() is True else None
+                if broker.ledger.runtime_blocked():
                     return False if tx.rollback() is True else None
                 if tx.commit() is not True:
                     return None

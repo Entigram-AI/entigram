@@ -3,6 +3,7 @@ import json
 import tempfile
 import threading
 import unittest
+from entigram.governance.runtime_safety import SafetyException
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -13,6 +14,10 @@ from entigram.sqlite_ledger.manager import LedgerManager
 
 
 EMPTY = {"type": "object", "properties": {}, "additionalProperties": False, "x-entigram-repeatable": True}
+
+
+# Exercise legacy unobserved writes only under an explicit host exception.
+WAIVER = SafetyException("test-only", "Exercise receipt compatibility", 4102444800)
 
 
 class ProgrammaticTests(unittest.TestCase):
@@ -30,7 +35,7 @@ class ProgrammaticTests(unittest.TestCase):
         self.operations = [Operation("read_rows", "Read pending row data", EMPTY, self.read, self.auth, read_only=True),
             Operation("write_summary", "Update summary. Prerequisite: read_rows", {
                 "type": "object", "properties": {"id": {"type": "string"}, "total": {"type": "integer"}},
-                "required": ["id", "total"], "additionalProperties": False}, self.write, self.auth)]
+                "required": ["id", "total"], "additionalProperties": False}, self.write, self.auth, exception=WAIVER)]
         self.runtime = self.make_runtime()
 
     def make_runtime(self, *, operations=None, limits=None, scope="tenant-A"):
@@ -161,7 +166,7 @@ emit({"total": total})
         for mode, expected in (("cancel", "PROGRAM_CANCELLED"), ("scope", "AUTHORIZATION_SCOPE_INACTIVE"),
                                ("deadline", "PROGRAM_EXECUTION_LIMIT"), ("contract", "OPERATION_CONTRACT_CHANGED")):
             with self.subTest(mode=mode):
-                operation = Operation("update_object", "Update object", copy.deepcopy(schema), self.write, self.auth)
+                operation = Operation("update_object", "Update object", copy.deepcopy(schema), self.write, self.auth, exception=WAIVER)
                 runtime = self.make_runtime(operations=[operation])
                 cancel = threading.Event()
                 source = 'ops.update_object(object_id="' + mode + '")'
@@ -182,7 +187,7 @@ emit({"total": total})
                 self.assertEqual(self.ledger.get_programmatic_receipts("commit-" + mode)[0]["status"], "denied")
                 self.write.assert_not_called()
                 self.scope_live.return_value = True
-                operation = Operation("update_object", "Update object", copy.deepcopy(schema), self.write, self.auth)
+                operation = Operation("update_object", "Update object", copy.deepcopy(schema), self.write, self.auth, exception=WAIVER)
                 self.assertTrue(self.make_runtime(operations=[operation]).execute("retry-" + mode, source)["ok"])
                 self.write.assert_called_once()
                 self.write.reset_mock()
@@ -317,7 +322,7 @@ emit({"total": total})
         schema = {"type": "object", "properties": {"object_id": {"type": "string"}, "note": {"type": "string"}},
                   "required": ["object_id", "note"], "additionalProperties": False,
                   "x-entigram-repeatable": True}
-        operation = Operation("update_object", "Update object", schema, self.write, self.auth, repeatable=True)
+        operation = Operation("update_object", "Update object", schema, self.write, self.auth, repeatable=True, exception=WAIVER)
         self.write.return_value = OperationResult("unknown", None)
         first = self.make_runtime(operations=[operation]).execute("unknown-repeat", 'ops.update_object(object_id="A", note="one")')
         second = self.make_runtime(operations=[operation]).execute("unknown-changed", 'ops.update_object(object_id="A", note="changed")')
@@ -368,7 +373,7 @@ emit({"total": total})
             return engine.validate("publish_release", action)
         schema = {"type": "object", "properties": {"release_id": {"type": "string"}},
                   "required": ["release_id"], "additionalProperties": False}
-        operation = Operation("publish_release", "Publish a release", schema, self.write, authorize)
+        operation = Operation("publish_release", "Publish a release", schema, self.write, authorize, exception=WAIVER)
         source = 'ops.publish_release(release_id="release-2026-08-16")'
         missing = self.make_runtime(operations=[operation]).execute("approval-missing", source)
         self.assertEqual(missing["receipts"][0]["host_admission"]["outcome"], "ESCALATE")

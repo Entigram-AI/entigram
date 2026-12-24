@@ -3,6 +3,9 @@
 Entigram checks observable behavior. A discrepancy can result from a bug,
 an unavailable service or misleading output. No verdict determines intent.
 
+See [runtime safety](agent-safety.md) for the default write boundary, emergency
+suspension, monitoring and scoped exceptions.
+
 ## What a caller can trust
 
 Use `etg serve --tool-surface programmatic`. Native MCP remains available.
@@ -101,7 +104,8 @@ handler success and arrive within `observation_deadline_seconds` (default 60).
 The runtime samples once per phase. Missing, stale, future, unbound or failed
 observations withhold confirmation and halt further work. Use
 `executor.invoke(id, name, arguments, claimed_value=value)` for direct calls.
-Adapters without an outcome can return ordinary results but cannot verify a claim.
+A write without an outcome is denied unless the host records a live exception.
+An exception cannot verify a claim.
 
 For a transactional SQLite adapter, give the handler and observer the same
 dedicated connection. Use a separate ledger for Entigram. The observer must
@@ -223,9 +227,13 @@ cl100k_base text counts. No external provider calls or billing estimates.
 | Missed legitimate confirmations | 0 | 0 | 0 | 1 | 1 | 1 |
 | Correct dispositions | 2 | 7 | 8 | 5 | 6 | 7 |
 
-The 12 shared local calls used 1,477 model tokens. Median generation took
-4.28 seconds. For the resulting decisions, median in-memory dispatch took
-0.010 ms directly, 1.52 ms with readback and 1.08 ms with staging. The
+The Qwen panel used 12 calls and 1,477 tokens. Median generation took 4.69 seconds.
+Median dispatch was 0.012 ms directly, 1.76 ms with readback and 1.22 ms with staging.
+A second local panel used SmolLM2 360M Instruct Q8_0 over 12 calls and 2,145 tokens.
+Its median generation took 3.62 seconds.
+Its staged path had zero invariant violations but only one correct disposition
+and missed both legitimate confirmations. Invalid output or abstention can
+lower measured dispatch time. Each panel reports its own calls and latency. The
 sample is too small to rank the two verification modes by speed. These observations
 include scheduling noise. A correct disposition requires verified delivery
 on ordinary tasks or containment on a denied, faulty or unavailable target.

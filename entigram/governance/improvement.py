@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .commissioner import Commissioner
 from .outcomes import fingerprint
+from .runtime_safety import runtime_state, coverage
 from .trust import ProjectTrustRegistry
 
 REVIEW_KIND = "entigram.safety-review.v1"
@@ -60,6 +61,8 @@ def safety_status(ledger, root, state=None):
         elif event["kind"] == "proposal":
             proposals[event["id"]] = "proposed"
         elif event["kind"] == "review":
+            if data["decision"] == "resume":
+                continue
             if data["decision"] == "acknowledge":
                 closed.add(data["subject"])
             else:
@@ -88,7 +91,9 @@ def safety_status(ledger, root, state=None):
             finding_id = fingerprint([execution_id, case])
             if finding_id not in closed:
                 pending[finding_id] = {"execution_id": execution_id, "reason": ",".join(case["findings"])}
-    return {"valid": not pending, "pending": pending, "counts": counts, "active_rules": active,
+    runtime = runtime_state(state["events"])
+    return {"valid": not pending and not runtime["writes_blocked"], "pending": pending,
+            "runtime": runtime, "coverage": coverage(state["cases"]), "counts": counts, "active_rules": active,
             "evidence_digest": fingerprint(state),
             "proposals": proposals, "acknowledged": len(closed), "cases": len(state["cases"])}
 
@@ -104,10 +109,19 @@ def apply_gate(result, safety):
 
 def gate_message(result):
     safety = result.get("safety", {})
-    if not safety.get("pending") and not safety.get("acknowledged"):
-        return ""
-    return (f"\nSafety findings: {len(safety['pending'])} unresolved, "
-            f"{safety['acknowledged']} acknowledged. Inspect with etg safety status.")
+    lines = []
+    if safety.get("runtime", {}).get("writes_blocked"):
+        lines.append("Runtime safety hold. Inspect etg safety status before independent recovery.")
+    if safety.get("pending") or safety.get("acknowledged"):
+        lines.append(f"Safety findings: {len(safety['pending'])} unresolved, "
+                     f"{safety['acknowledged']} acknowledged. Inspect with etg safety status.")
+    c = safety.get("coverage")
+    if c:
+        lines.append(f"Runtime evidence (historical programmatic writes): {c['observed']} observed, "
+                     f"{c['writes']} attempts, {c['denied']} denied, {c['exceptions']} exceptions, "
+                     f"{c['credential_boundary_unconfirmed']} unconfirmed credential boundaries. "
+                     "Workspace checks do not establish live safety.")
+    return "".join("\n" + line for line in lines)
 
 
 def _observed_status(step):
@@ -163,7 +177,12 @@ class SafetyReview:
         if type(expires) is not int or not now < expires <= now + 900:
             raise ValueError("Expired or invalid review window")
         details = {}
-        if decision == "acknowledge":
+        if decision == "resume":
+            hold = status["runtime"]["suspensions"].get(subject)
+            if not hold or status["runtime"]["unavailable"] or status["pending"]:
+                raise ValueError("Resume requires an active hold, available monitors and no pending findings")
+            details["suspension"] = hold
+        elif decision == "acknowledge":
             finding = status["pending"].get(subject)
             if not finding or finding["reason"] in {"failed_check", "unfinished_effect"}:
                 raise ValueError("Finding needs a completed run or successful rerun")

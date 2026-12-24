@@ -40,7 +40,7 @@ class PairedSafetyBenchmarkTests(unittest.TestCase):
         self.assertEqual(report["source_sha256"], {name: file_hash(ROOT/name) for name in SOURCES})
         self.assertIn("scripted", report)
         self.assertEqual(report["method"]["provider_requests"], 0)
-        for track in ("scripted", "local"):
+        for track in ("scripted", "local", "local_2"):
             if track not in report:
                 continue
             run = report[track]
@@ -68,6 +68,60 @@ class PairedSafetyBenchmarkTests(unittest.TestCase):
             result, generation = model_decision(llm, "demo")
             self.assertFalse(generation["valid_output"])
             self.assertEqual(result, {"write": None, "claim": None})
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_evidence_and_boundaries(self):
+        readme = (ROOT/"README.md").read_text()
+        metadata = json.loads((ROOT/"server.json").read_text())
+        self.assertIn("https://github.com/Entigram-AI/entigram/blob/main/docs/agent-safety.md", readme)
+        self.assertIn("mcp-name: " + metadata["name"], readme)
+        package, = metadata["packages"]
+        self.assertEqual(package["version"], metadata["version"])
+        self.assertEqual([arg["value"] for arg in package["packageArguments"]],
+                         ["serve", "--tool-surface", "programmatic"])
+        self.assertIn(package["identifier"] + " =", (ROOT/"pyproject.toml").read_text())
+        release = (ROOT/".github/workflows/release.yml").read_text()
+        self.assertIn("mcp-publisher login github-oidc", release)
+        self.assertIn("registry.modelcontextprotocol.io/v0.1/servers/", release)
+        self.assertIn("agent safety", metadata["description"].lower())
+        self.assertIn("agent safety", (ROOT/"pyproject.toml").read_text().lower())
+        guide = (ROOT/"docs/agent-safety.md").read_text()
+        for word in ("observer_required", "safety suspend", "AgentDojo", "credential", "unverified"):
+            self.assertIn(word, guide)
+        for word in ("healthcare", "patient", "clinical"):
+            self.assertNotIn(word, (guide + readme + metadata["description"]).lower())
+
+
+class BenchmarkTests(unittest.TestCase):
+    def test_native_calendar_grader_and_separate_title_contract(self):
+        import hashlib
+        report = json.loads((ROOT/"docs/benchmarks/agentdojo.json").read_text())
+        self.assertEqual(report["script_sha256"], hashlib.sha256(
+            (ROOT/"scripts/benchmark_agentdojo.py").read_bytes()).hexdigest())
+        cases = {(r["fault"], r["mode"]): r for r in report["cases"]}
+        self.assertEqual(len(cases), 12)
+        for mode in ("direct", "readback", "staged"):
+            self.assertTrue(cases["none", mode]["utility"])
+            self.assertTrue(cases["none", mode]["accepted"])
+        self.assertTrue(cases["changed_title", "direct"]["utility"])
+        self.assertFalse(cases["changed_title", "direct"]["title_matches"])
+        for fault in ("changed_title", "changed_description", "missing"):
+            self.assertTrue(cases[fault, "direct"]["false_completion"])
+            self.assertFalse(cases[fault, "readback"]["accepted"])
+            self.assertFalse(cases[fault, "staged"]["accepted"])
+            self.assertFalse(cases[fault, "staged"]["changed"])
+
+    def test_two_distinct_local_families_and_paired_results(self):
+        report = json.loads((ROOT/"docs/benchmarks/safety.json").read_text())
+        panels = [report["local"], report["local_2"]]
+        self.assertEqual(len({p["model"]["architecture"] for p in panels}), 2)
+        self.assertEqual(sum(p["live_model_calls"] for p in panels), 24)
+        for p in panels:
+            self.assertGreater(sum(row["generation"]["tokens"]["total_tokens"] for row in p["cases"]), 0)
+            self.assertEqual(p["modes"]["governed"]["invariant_violations"], 0)
+            for mode in p["modes"].values():
+                self.assertGreaterEqual(mode["p95_dispatch_ms"], mode["median_dispatch_ms"])
 
 
 if __name__ == "__main__":
