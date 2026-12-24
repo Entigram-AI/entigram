@@ -170,6 +170,44 @@ jobs:
           npm version "$VERSION" --no-git-tag-version
           npm publish --access public
 
+  mcp-registry:
+    name: Publish verified MCP metadata
+    needs: [release-orchestrator, publish]
+    if: ${{ needs.release-orchestrator.outputs.release_created == 'true' && github.repository == 'Entigram-AI/entigram' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-orchestrator.outputs.tag_name }}
+          persist-credentials: false
+      - name: Check the tag and public PyPI ownership marker
+        env:
+          TAG: ${{ needs.release-orchestrator.outputs.tag_name }}
+        run: |
+          set -eu
+          version="${TAG#v}"
+          jq -e --arg v "$version" '.name == "io.github.entigram-ai/entigram" and .version == $v and .packages[0].version == $v and .packages[0].identifier == "entigram-ai"' server.json
+          curl -fsS --retry 6 --retry-all-errors --retry-delay 10 "https://pypi.org/pypi/entigram-ai/$version/json" |
+            jq -e --arg v "$version" '.info.version == $v and (.info.description | contains("mcp-name: io.github.entigram-ai/entigram"))'
+      - name: Publish the matching release via GitHub OIDC
+        run: |
+          set -eu
+          archive=mcp-publisher_linux_amd64.tar.gz
+          curl -fsSL --retry 3 "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.41/$archive" -o "$archive"
+          echo "19c312e8ca959461cdcd66dd64439a0cbfba0ba0ad546faf9ab2b69d66955821  $archive" | sha256sum --check -
+          tar -xzf "$archive" mcp-publisher
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish
+      - name: Verify the public entry
+        run: |
+          version=$(jq -r .version server.json)
+          curl -fsS --retry 5 --retry-all-errors --retry-delay 10 "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.entigram-ai%2Fentigram/versions/$version" |
+            jq -e --arg v "$version" '.server.name == "io.github.entigram-ai/entigram" and .server.version == $v'
+
   homebrew:
     needs: [release-orchestrator, publish]
     if: ${{ needs.release-orchestrator.outputs.release_created == 'true' }}

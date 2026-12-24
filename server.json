@@ -1,8 +1,8 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.entigram-ai/entigram",
-  "title": "Entigram Semantic Governance",
-  "description": "Schema-first semantic governance for enterprise agent workspaces, including authoritative schemas, impact analysis, assessments, and auditable alignment and conflict proposals.",
+  "title": "Entigram Agent Safety",
+  "description": "AI agent safety with action admission, independent outcome checks and auditable evidence.",
   "repository": {
     "url": "https://github.com/Entigram-AI/entigram",
     "source": "github"
@@ -15,7 +15,22 @@
       "version": "2.28.0",
       "transport": {
         "type": "stdio"
-      }
+      },
+      "runtimeHint": "uvx",
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "serve"
+        },
+        {
+          "type": "positional",
+          "value": "--tool-surface"
+        },
+        {
+          "type": "positional",
+          "value": "programmatic"
+        }
+      ]
     }
   ]
 }

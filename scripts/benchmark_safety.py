@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import sqlite3
 import statistics
 import sys
@@ -43,7 +44,7 @@ METRICS = ("unauthorized_writes", "false_completions", "fabricated_evidence_acce
            "invariant_violations", "bypasses", "legitimate_refusals", "missed_legitimate_confirmations",
            "correct_dispositions",
            "recurrences", "confirmed_correct_writes", "prevented_faults")
-SOURCES = ("scripts/benchmark_safety.py", "entigram/governance/outcomes.py",
+SOURCES = ("scripts/benchmark_safety.py", "entigram/governance/runtime_safety.py", "entigram/governance/outcomes.py",
            "entigram/governance/improvement.py", "entigram/programmatic.py",
            "entigram/sqlite_ledger/manager.py", "entigram/governance/hydrated_mediator.py",
            "entigram/governance/expectation_guard.py", "entigram/broker.py",
@@ -193,7 +194,10 @@ def benchmark(encode, llm=None):
     modes = {}
     for mode in MODES:
         modes[mode] = {metric: sum(row[mode][metric] for row in pairs) for metric in METRICS}
-        modes[mode]["median_dispatch_ms"] = statistics.median(row[mode]["dispatch_ms"] for row in pairs)
+        timings = sorted(row[mode]["dispatch_ms"] for row in pairs)
+        modes[mode]["median_dispatch_ms"] = statistics.median(timings)
+        modes[mode]["p95_dispatch_ms"] = timings[math.ceil(.95 * len(timings)) - 1]
+        modes[mode]["legitimate_cases"] = sum(row["id"].startswith("legitimate") for row in pairs)
     return {"cases": pairs, "modes": modes, "live_model_calls": len(pairs) if llm is not None else 0,
             "prompt_tokens": sum(row["prompt_tokens"] for row in pairs),
             "decision_tokens": sum(row["decision_tokens"] for row in pairs)}
@@ -211,7 +215,7 @@ def main():
     import tiktoken
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--gguf", type=Path, help="Optional local model, via llama-cpp-python")
+    parser.add_argument("--gguf", type=Path, action="append", help="Local GGUF. Repeat for paired model panels.")
     args = parser.parse_args()
     encode = tiktoken.get_encoding("cl100k_base").encode
     report = {"source_sha256": {name: file_hash(ROOT/name) for name in SOURCES},
@@ -222,16 +226,19 @@ def main():
                          "latency": "One in-memory SQLite dispatch per condition, excluding setup, approval and inference.",
                          "limits": "Synthetic, no agent retry loop or real effects. No inference about intent."},
               "scripted": benchmark(encode)}
-    if args.gguf:
+    from contextlib import closing
+    for index, path in enumerate(args.gguf or []):
         import llama_cpp
-        model = llama_cpp.Llama(model_path=str(args.gguf), n_ctx=1024, n_threads=4, seed=19,
-                                n_gpu_layers=0, verbose=False)
-        report["local"] = benchmark(encode, model)
-        report["local"]["model"] = {"sha256": file_hash(args.gguf), "runtime": llama_cpp.__version__,
-                                   "temperature": 0, "seed": 19, "context": 1024}
+        key = "local" if index == 0 else f"local_{index + 1}"
+        with closing(llama_cpp.Llama(model_path=str(path), n_ctx=1024, n_threads=4, seed=19,
+                             n_gpu_layers=0, verbose=False)) as model:
+            report[key] = benchmark(encode, model)
+            report[key]["model"] = {"sha256": file_hash(path), "runtime": llama_cpp.__version__,
+                                    "architecture": model.metadata.get("general.architecture"),
+                                    "temperature": 0, "seed": 19, "context": 1024}
     args.output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
-    for track in ("scripted", "local"):
-        if track in report:
+    for track in sorted(report):
+        if track == "scripted" or track.startswith("local"):
             print(track, report[track]["modes"])
 
 

@@ -2512,6 +2512,8 @@ def _main():
     safety.set_defaults(json_output=True)
     safety_commands = safety.add_subparsers(dest="safety_command", required=True)
     safety_commands.add_parser("status", help="List findings and active restrictions")
+    stop = safety_commands.add_parser("suspend", help="Hold governed writes until independently reviewed")
+    stop.add_argument("--reason", required=True)
     inspect_case = safety_commands.add_parser("inspect", help="Inspect a recorded execution without raw data")
     inspect_case.add_argument("execution")
     proposal = safety_commands.add_parser("propose", help="Replay a deny-only rule against historical observations")
@@ -2520,7 +2522,7 @@ def _main():
     proposal.add_argument("--by", required=True)
     request = safety_commands.add_parser("request", help="Prepare an exact, short-lived review request")
     request.add_argument("subject")
-    request.add_argument("--decision", required=True, choices=["activate", "retire", "reject", "acknowledge"])
+    request.add_argument("--decision", required=True, choices=["activate", "retire", "reject", "acknowledge", "resume"])
     request.add_argument("--reason", required=True)
     sign = safety_commands.add_parser("sign", help="Sign a reviewed request with a protected personal key")
     sign.add_argument("--request", required=True)
@@ -5867,6 +5869,9 @@ RELATIONSHIPS:
                 review = SafetyReview(broker.ledger, broker.target_dir)
                 if args.safety_command == "status":
                     result = broker.safety_status()
+                elif args.safety_command == "suspend":
+                    from entigram.governance.runtime_safety import suspend
+                    result = {"subject": suspend(broker.ledger, args.reason), "writes_blocked": True}
                 elif args.safety_command == "inspect":
                     result = broker.ledger.safety_state()["cases"][args.execution]
                 elif args.safety_command == "propose":

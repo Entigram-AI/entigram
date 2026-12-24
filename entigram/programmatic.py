@@ -21,6 +21,7 @@ from typing import Any, Callable, ContextManager
 from .governance.hydrated_mediator import HydratedPolicyMediator
 from .governance.action_admission import decision_event
 from .governance.outcomes import Outcome, WriteTransaction, assess
+from .governance.runtime_safety import SafetyException, write_mode
 
 _NO_CLAIM = object()
 
@@ -51,9 +52,13 @@ class Operation:
     outcome: Outcome | None = None
     transaction: Callable[[], ContextManager[WriteTransaction]] | None = None
 
+    exception: SafetyException | None = None
+    credential_boundary: str = "unknown"
+
     def contract(self):
         return {"name": self.name, "description": self.description, "parameters": self.parameters,
                 "read_only": self.read_only, "repeatable": self.repeatable,
+                **({"safety_exception": self.exception.record()} if self.exception else {}),
                 **({"outcome": self.outcome.contract()} if self.outcome else {}),
                 **({"write_verification": "staged"} if self.transaction is not None else {})}
 
@@ -103,6 +108,10 @@ class ProgrammaticExecutor:
                     or type(op.read_only) is not bool or type(op.repeatable) is not bool
                     or op.repeatable and op.parameters.get("x-entigram-repeatable") is not True):
                 raise ValueError("Operations require unique safe names, handlers and live authorizers")
+            if op.credential_boundary not in ("unknown", "exclusive", "shared"):
+                raise ValueError("Credential boundary must be declared by the host")
+            if op.exception is not None and (type(op.exception) is not SafetyException or op.read_only or op.outcome):
+                raise ValueError("Exceptions are only for writes without observers")
             outcome = op.outcome
             if require_staging and not op.read_only and op.transaction is None:
                 raise ValueError("This host requires a transaction for every write")
@@ -117,7 +126,7 @@ class ProgrammaticExecutor:
                 outcome = Outcome(outcome.observer, copy.deepcopy(outcome.postcondition), outcome.observe,
                                   outcome.rule_fields)
             bound = Operation(op.name, op.description, copy.deepcopy(op.parameters), op.handler, op.authorize,
-                              op.read_only, op.repeatable, outcome, op.transaction)
+                              op.read_only, op.repeatable, outcome, op.transaction, op.exception, op.credential_boundary)
             if not isinstance(bound.parameters, dict):
                 raise ValueError("Operation parameters must be a JSON Schema object")
             self._operations[op.name] = bound
@@ -165,6 +174,10 @@ class ProgrammaticExecutor:
                             mediator_ready=self._mediator.evaluate_tool_readiness(op.name)["enabled"],
                             authorization="fresh_host_check_required",
                             contract_digest=self._contracts[op.name])
+            if not op.read_only and detail != "names":
+                item.update(verification=write_mode(op), credential_boundary=op.credential_boundary)
+                if op.exception:
+                    item["safety_exception"] = op.exception.record()
             if detail == "full":
                 item["parameters"] = copy.deepcopy(op.parameters)
                 if not op.read_only:
@@ -467,6 +480,10 @@ class ProgrammaticExecutor:
                 self._check_scope()
                 self._check_contract(op)
                 self._tick(state)
+                reason = self._safety_denial(op)
+                if reason:
+                    receipt["safety_denial"] = reason
+                    raise ProgramError("OPERATION_ADMISSION_DENIED", "denied")
                 value = self._dispatch(op, arguments, receipt)
                 if receipt["status"] == "success":
                     staged_at = time.time()
@@ -482,7 +499,10 @@ class ProgrammaticExecutor:
                         deadline = staged_at + op.outcome.postcondition.get("observation_deadline_seconds", 60)
                         if not proof["observed_at"] <= time.time() <= deadline:
                             proof["status"] = "unverified"
-                        publish = proof["status"] == "verified" and not receipt["rule_blocked"]
+                        reason = self._safety_denial(op)
+                        if reason:
+                            receipt["safety_denial"] = reason
+                        publish = proof["status"] == "verified" and not receipt["rule_blocked"] and not reason
             except Exception:
                 # No host exception text crosses the program boundary.
                 publish = False
@@ -499,6 +519,19 @@ class ProgrammaticExecutor:
         if receipt["transaction"] == "unknown":
             raise ValueError("Transaction outcome unconfirmed")
         return value
+
+    def _safety_denial(self, op):
+        if op.read_only:
+            return None
+        mode = write_mode(op)
+        if mode in ("observer_required", "expired_exception"):
+            return mode
+        try:
+            if self._ledger.runtime_blocked():
+                return "runtime_suspended"
+        except Exception:
+            return "runtime_safety_unavailable"
+        return None
 
     def _call(self, name, arguments, state):
         state["calls"] += 1
@@ -521,7 +554,8 @@ class ProgrammaticExecutor:
             record.tool_name in inspection and record.status == "success"
             for record in self._mediator.state.tool_results)
         authorization = {"ok": False}
-        if admitted and not restricted and not missing_inspection:
+        denial = self._safety_denial(op)
+        if admitted and not restricted and not missing_inspection and not denial:
             try:
                 authorization = op.authorize(copy.deepcopy(arguments))
             except Exception:
@@ -539,6 +573,12 @@ class ProgrammaticExecutor:
                    "repeatable": op.repeatable, "write": not op.read_only, "rule": rule,
                    "rule_blocked": restricted, "inspection_required": missing_inspection,
                    "outcome_required": op.outcome is not None}
+        if not op.read_only:
+            receipt.update(verification=write_mode(op), credential_boundary=op.credential_boundary)
+            if op.exception:
+                receipt["exception"] = op.exception.record()
+            if denial:
+                receipt["safety_denial"] = denial
         if op.transaction is not None:
             receipt["transaction"] = "not_started"
         # Share the mediator's stable business identity; changing an explanation
@@ -560,6 +600,10 @@ class ProgrammaticExecutor:
                 self._check_scope()
                 self._check_contract(op)
                 self._tick(state)
+                reason = self._safety_denial(op)
+                if reason:
+                    receipt["safety_denial"] = reason
+                    raise ProgramError("OPERATION_ADMISSION_DENIED", "denied")
             except ProgramError as exc:
                 denied = exc
         if denied is not None:

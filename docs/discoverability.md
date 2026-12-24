@@ -5,6 +5,9 @@ trying to understand or install Entigram.
 
 ## Discovery surfaces
 
+Start with [AI agent safety and runtime verification](agent-safety.md).
+The [paired cases](benchmarks/safety.json) report utility and containment separately.
+
 | Surface | Audience | Canonical entry point |
 | --- | --- | --- |
 | Repository instructions | Coding agents | [`AGENTS.md`](../AGENTS.md), then [`.etg/agent_policy.md`](../.etg/agent_policy.md) |
@@ -50,8 +53,9 @@ Before publication:
    workflow publishes `@entigram/client` to npm using the same release tag.
 2. Confirm the package README contains the matching `mcp-name` marker.
 3. Install the MCP publisher using the official registry instructions.
-4. Authenticate with the Entigram-AI GitHub organization and publish from the
-   repository root, where `server.json` is located.
+4. The main release workflow checks the public PyPI description and publishes
+   the tag's matching manifest via GitHub OIDC. A manual retry should use
+   the failed registry job on that release. Never overwrite a published wheel.
 5. Verify the resulting entry in the official registry and downstream catalogs.
 
 The official registry is a metadata source for downstream aggregators; it is

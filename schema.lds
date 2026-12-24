@@ -845,3 +845,41 @@ EXPECTATION: Reproducible Programmatic Efficiency {
 /* Updated: 2026-07-30 Transparent usage accounting and reversible workspace lifecycle modeled */
 /* Updated: 2026-06-20 CLI versioning, workspace manifest clarity, signed audit bundles, and 1.6 release note modeled */
 /* Updated: 2026-07-05 Agent capability routing and token-window hibernation modeled */
+
+ENTITY: Runtime_Safety_Exception {
+  reference String PK
+  reason String
+  expires_at Integer
+}
+
+ENTITY: Runtime_Monitor {
+  name String PK
+  contract_digest String
+  observed_at Float
+  expires_at Float
+  status String
+}
+
+ENTITY: Runtime_Suspension {
+  subject String PK
+  reason String
+  active Boolean
+}
+
+RELATIONSHIP: Programmatic_Operation (1) [MAY] --- [MAY] (MANY) Runtime_Safety_Exception
+RELATIONSHIP: Runtime_Monitor (1) [MAY] --- [MAY] (MANY) Runtime_Suspension
+RELATIONSHIP: Runtime_Suspension (1) [MAY] --- [MAY] (MANY) Safety_Review
+
+EXPECTATION: Runtime Safety Boundaries {
+  developer_expectation: A write needs a host-owned outcome or a recorded, expiring exception. Unverified work remains visible. Suspended effects require independent recovery.
+  implementation_rule: entigram/programmatic.py, entigram/mcp_service.py, entigram/governance/runtime_safety.py, entigram/governance/target_readers.py, entigram/governance/improvement.py, entigram/sqlite_ledger/manager.py and entigram/cli_runner/etg_cli.py must enforce admission, independent target observations, expiration, drift detection, suspension and signed recovery. Show observed coverage separately from delivery quality. Protect credentials and never accept agent text as an observation.
+  validation_check: python -m unittest tests.test_verified_outcomes
+  proof: python -m unittest tests.test_verified_outcomes
+}
+
+EXPECTATION: Agent Safety Discovery {
+  developer_expectation: Users can identify safety capabilities, limits, installation paths and reproducible evidence without assuming complete protection.
+  implementation_rule: README.md, pyproject.toml, server.json, docs/agent-safety.md, .github/workflows/release.yml, scripts/benchmark_agentdojo.py and scripts/benchmark_safety.py must link to verifiable agent safety documentation, describe coverage boundaries and keep public examples domain-neutral.
+  validation_check: python -m unittest tests.test_safety_benchmark
+  proof: python -m unittest tests.test_safety_benchmark
+}

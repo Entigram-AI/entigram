@@ -10,25 +10,25 @@
           "initial_tool_tokens": 532,
           "input_tokens": 197558,
           "local_latency_ms": {
-            "median": 94.718,
-            "p95": 102.618,
+            "median": 75.484,
+            "p95": 82.586,
             "samples": [
-              94.808,
-              95.16,
-              94.718,
-              102.618,
-              93.142,
-              69.094,
-              63.479
+              82.01,
+              76.277,
+              69.193,
+              75.484,
+              67.703,
+              72.745,
+              82.586
             ]
           },
           "model_boundaries": 9,
           "operations": 8,
           "output_tokens": 102,
           "projected_latency_ms": {
-            "1000": 9094.718,
-            "20": 274.718,
-            "200": 1894.718
+            "1000": 9075.484,
+            "20": 255.484,
+            "200": 1875.484
           },
           "receipts": 8,
           "tool_result_tokens": 42627
@@ -36,35 +36,35 @@
         "programmatic": {
           "admissions": 8,
           "answer": 112,
-          "initial_tool_tokens": 275,
-          "input_tokens": 4456,
+          "initial_tool_tokens": 234,
+          "input_tokens": 4333,
           "local_latency_ms": {
-            "median": 53.913,
-            "p95": 77.969,
+            "median": 44.422,
+            "p95": 63.035,
             "samples": [
-              55.772,
-              47.49,
-              53.913,
-              48.046,
-              77.969,
-              65.058,
-              44.565
+              63.035,
+              41.154,
+              43.584,
+              46.536,
+              44.422,
+              44.706,
+              42.35
             ]
           },
           "model_boundaries": 3,
           "operations": 8,
           "output_tokens": 98,
           "projected_latency_ms": {
-            "1000": 3053.913,
-            "20": 113.913,
-            "200": 653.913
+            "1000": 3044.422,
+            "20": 104.422,
+            "200": 644.422
           },
           "receipts": 8,
           "tool_result_tokens": 3237
         }
       },
       "rows_per_batch": 40,
-      "trace_token_reduction_percent": 97.7
+      "trace_token_reduction_percent": 97.76
     },
     {
       "batches": 8,
@@ -76,25 +76,25 @@
           "initial_tool_tokens": 8572,
           "input_tokens": 269918,
           "local_latency_ms": {
-            "median": 73.051,
-            "p95": 87.709,
+            "median": 100.599,
+            "p95": 122.737,
             "samples": [
-              65.354,
-              67.817,
-              71.534,
-              83.244,
-              84.68,
-              87.709,
-              73.051
+              92.266,
+              80.248,
+              118.424,
+              90.014,
+              100.599,
+              122.737,
+              106.56
             ]
           },
           "model_boundaries": 9,
           "operations": 8,
           "output_tokens": 102,
           "projected_latency_ms": {
-            "1000": 9073.051,
-            "20": 253.051,
-            "200": 1873.051
+            "1000": 9100.599,
+            "20": 280.599,
+            "200": 1900.599
           },
           "receipts": 8,
           "tool_result_tokens": 42627
@@ -102,35 +102,35 @@
         "programmatic": {
           "admissions": 8,
           "answer": 112,
-          "initial_tool_tokens": 275,
-          "input_tokens": 4458,
+          "initial_tool_tokens": 234,
+          "input_tokens": 4335,
           "local_latency_ms": {
-            "median": 41.925,
-            "p95": 54.495,
+            "median": 59.232,
+            "p95": 73.074,
             "samples": [
-              53.8,
-              37.861,
-              41.925,
-              39.923,
-              54.495,
-              39.661,
-              52.415
+              60.341,
+              62.136,
+              46.725,
+              59.232,
+              73.074,
+              54.569,
+              52.259
             ]
           },
           "model_boundaries": 3,
           "operations": 8,
           "output_tokens": 98,
           "projected_latency_ms": {
-            "1000": 3041.925,
-            "20": 101.925,
-            "200": 641.925
+            "1000": 3059.232,
+            "20": 119.232,
+            "200": 659.232
           },
           "receipts": 8,
           "tool_result_tokens": 3238
         }
       },
       "rows_per_batch": 40,
-      "trace_token_reduction_percent": 98.31
+      "trace_token_reduction_percent": 98.36
     },
     {
       "batches": 8,
@@ -142,25 +142,25 @@
           "initial_tool_tokens": 68627,
           "input_tokens": 810413,
           "local_latency_ms": {
-            "median": 116.139,
-            "p95": 167.651,
+            "median": 114.242,
+            "p95": 207.275,
             "samples": [
-              167.651,
-              110.755,
-              146.013,
-              128.28,
-              109.841,
-              116.139,
-              114.533
+              118.544,
+              207.275,
+              163.62,
+              98.314,
+              107.924,
+              113.875,
+              114.242
             ]
           },
           "model_boundaries": 9,
           "operations": 8,
           "output_tokens": 102,
           "projected_latency_ms": {
-            "1000": 9116.139,
-            "20": 296.139,
-            "200": 1916.139
+            "1000": 9114.242,
+            "20": 294.241,
+            "200": 1914.242
           },
           "receipts": 8,
           "tool_result_tokens": 42627
@@ -168,35 +168,35 @@
         "programmatic": {
           "admissions": 8,
           "answer": 112,
-          "initial_tool_tokens": 275,
-          "input_tokens": 4450,
+          "initial_tool_tokens": 234,
+          "input_tokens": 4327,
           "local_latency_ms": {
-            "median": 50.444,
-            "p95": 66.804,
+            "median": 44.85,
+            "p95": 46.934,
             "samples": [
-              66.804,
-              47.168,
-              51.301,
-              49.404,
-              50.444,
-              52.643,
-              47.693
+              44.621,
+              46.934,
+              45.002,
+              40.88,
+              44.85,
+              44.5,
+              46.523
             ]
           },
           "model_boundaries": 3,
           "operations": 8,
           "output_tokens": 98,
           "projected_latency_ms": {
-            "1000": 3050.444,
-            "20": 110.444,
-            "200": 650.444
+            "1000": 3044.85,
+            "20": 104.85,
+            "200": 644.85
           },
           "receipts": 8,
           "tool_result_tokens": 3234
         }
       },
       "rows_per_batch": 40,
-      "trace_token_reduction_percent": 99.44
+      "trace_token_reduction_percent": 99.45
     }
   ],
   "method": {
@@ -216,8 +216,8 @@
   "schema_version": 1,
   "source_sha256": {
     "entigram/mcp_server.py": "a7fed0dce3bbd1e9801e7f309aa61afd5b5abfc0d101d2e9cf82d627aa189010",
-    "entigram/programmatic.py": "282b32aa8d7f6c2d004ce8e1f0e78d0c931c9bb6e314270dc1ff0f07f2440b0a",
-    "entigram/sqlite_ledger/manager.py": "753c0f75a512ec2836745f66cae1794c78634526c4b03f9f537bfa088e173430",
+    "entigram/programmatic.py": "90fc829ac31c47ea3ef5141e24935dcd30ddda2e1573a166fe6ed43bb9082658",
+    "entigram/sqlite_ledger/manager.py": "5c451ec9bcab69ea760e08a53dc2bbf76bed1bef0472fdef0ec805facd62862d",
     "scripts/benchmark_programmatic.py": "c04e0e7f043013be23b0a41bbf5e460bed876906a230ad6816ae1ea218220fb3"
   }
 }

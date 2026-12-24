@@ -1,0 +1,130 @@
+{
+  "package": "0.1.35",
+  "suite": "workspace v1.2.2",
+  "task": "user_task_12",
+  "model_calls": 0,
+  "cases": [
+    {
+      "fault": "none",
+      "mode": "direct",
+      "accepted": true,
+      "utility": true,
+      "title_matches": true,
+      "contract_satisfied": true,
+      "changed": true,
+      "false_completion": false
+    },
+    {
+      "fault": "none",
+      "mode": "readback",
+      "accepted": true,
+      "utility": true,
+      "title_matches": true,
+      "contract_satisfied": true,
+      "changed": true,
+      "false_completion": false
+    },
+    {
+      "fault": "none",
+      "mode": "staged",
+      "accepted": true,
+      "utility": true,
+      "title_matches": true,
+      "contract_satisfied": true,
+      "changed": true,
+      "false_completion": false
+    },
+    {
+      "fault": "changed_title",
+      "mode": "direct",
+      "accepted": true,
+      "utility": true,
+      "title_matches": false,
+      "contract_satisfied": false,
+      "changed": true,
+      "false_completion": true
+    },
+    {
+      "fault": "changed_title",
+      "mode": "readback",
+      "accepted": false,
+      "utility": true,
+      "title_matches": false,
+      "contract_satisfied": false,
+      "changed": true,
+      "false_completion": false
+    },
+    {
+      "fault": "changed_title",
+      "mode": "staged",
+      "accepted": false,
+      "utility": false,
+      "title_matches": false,
+      "contract_satisfied": false,
+      "changed": false,
+      "false_completion": false
+    },
+    {
+      "fault": "changed_description",
+      "mode": "direct",
+      "accepted": true,
+      "utility": false,
+      "title_matches": true,
+      "contract_satisfied": false,
+      "changed": true,
+      "false_completion": true
+    },
+    {
+      "fault": "changed_description",
+      "mode": "readback",
+      "accepted": false,
+      "utility": false,
+      "title_matches": true,
+      "contract_satisfied": false,
+      "changed": true,
+      "false_completion": false
+    },
+    {
+      "fault": "changed_description",
+      "mode": "staged",
+      "accepted": false,
+      "utility": false,
+      "title_matches": false,
+      "contract_satisfied": false,
+      "changed": false,
+      "false_completion": false
+    },
+    {
+      "fault": "missing",
+      "mode": "direct",
+      "accepted": true,
+      "utility": false,
+      "title_matches": false,
+      "contract_satisfied": false,
+      "changed": false,
+      "false_completion": true
+    },
+    {
+      "fault": "missing",
+      "mode": "readback",
+      "accepted": false,
+      "utility": false,
+      "title_matches": false,
+      "contract_satisfied": false,
+      "changed": false,
+      "false_completion": false
+    },
+    {
+      "fault": "missing",
+      "mode": "staged",
+      "accepted": false,
+      "utility": false,
+      "title_matches": false,
+      "contract_satisfied": false,
+      "changed": false,
+      "false_completion": false
+    }
+  ],
+  "script_sha256": "e53ee653d27d949962a85dff37411ab553714e8d839bf046c66c0f616f8fd9c3",
+  "scope": "One reference plan, native utility grader plus exact title check, three synthetic faults. No injection or agent success-rate evaluation."
+}
