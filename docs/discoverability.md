@@ -44,8 +44,12 @@ with the package release. The published package README must contain the exact
 ownership marker below:
 
 ```html
-<!-- mcp-name: io.github.entigram-ai/entigram -->
+<!-- mcp-name: io.github.Entigram-AI/entigram -->
 ```
+
+The GitHub OIDC grant uses the organization's exact casing. Keep the server name
+and the PyPI ownership marker in sync with the GitHub repository slug. The PyPI
+distribution identifier remains `entigram-ai`.
 
 Before publication:
 

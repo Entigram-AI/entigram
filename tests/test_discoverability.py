@@ -11,7 +11,11 @@ class TestDiscoverability(unittest.TestCase):
     def test_server_metadata_matches_package_and_repository(self):
         metadata = json.loads((ROOT / "server.json").read_text())
 
-        self.assertEqual(metadata["name"], "io.github.entigram-ai/entigram")
+        slug = metadata["repository"]["url"].removeprefix("https://github.com/")
+        self.assertEqual(metadata["name"], f"io.github.{slug}")
+        marker = f'<!-- mcp-name: {metadata["name"]} -->'
+        for name in ("README.md", "docs/discoverability.md"):
+            self.assertIn(marker, (ROOT / name).read_text().splitlines(), name)
         self.assertEqual(metadata["repository"]["url"], "https://github.com/Entigram-AI/entigram")
         self.assertEqual(metadata["packages"][0]["registryType"], "pypi")
         self.assertEqual(metadata["packages"][0]["identifier"], "entigram-ai")
